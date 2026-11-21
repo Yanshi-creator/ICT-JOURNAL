@@ -5,6 +5,8 @@ import { repeatMistakes, mistakeSentence, mistakeEcho, recurringPhrases } from '
 import { BILLING, billingStatus, needsRecheck, activateLicense, validateLicense, paymentsReady, emailCode } from './billing.js';
 import { FIELDS, parseCsv, guessMapping, rowsToTrades } from './importer.js';
 import { drawShareCard } from './sharecard.js';
+import { stopProfile, stopHint, STOP_RULES } from './stops.js';
+import { clinic } from './mind.js';
 
 /* ================= helpers ================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -21,7 +23,38 @@ const nowTime = () => new Date().toTimeString().slice(0, 5);
 const SESSIONS = ['London Open', 'NY AM Session', 'Macro', 'NY PM Session', 'Asia', 'Other'];
 const EMOTIONS = ['Calm / Focused', 'Patient', 'FOMO / Rushed', 'Anxious', 'Overconfident', 'Bored'];
 const NEWS = ['Low / None', 'Medium Impact', 'High Impact'];
-const POINT_VALUE = { NQ: 20, MNQ: 2, ES: 50, MES: 5, YM: 5, MYM: 0.5, RTY: 50, M2K: 5, CL: 1000, MCL: 100, GC: 100, MGC: 10 };
+// Dollars per 1.0 price move for one contract (CME / COMEX / NYMEX / CBOT specs).
+const POINT_VALUE = {
+  NQ: 20, MNQ: 2, ES: 50, MES: 5, YM: 5, MYM: 0.5, RTY: 50, M2K: 5,          // index futures
+  CL: 1000, MCL: 100, QM: 500, NG: 10000, QG: 2500, RB: 42000, HO: 42000,      // energy
+  GC: 100, MGC: 10, SI: 5000, SIL: 1000, HG: 25000, MHG: 2500, PL: 50, PA: 100, // metals
+  ZC: 50, ZS: 50, ZW: 50, ZM: 100, ZL: 600, LE: 400, HE: 400,                   // grains and livestock
+  ZB: 1000, ZN: 1000, ZF: 1000, ZT: 2000, UB: 1000,                             // bonds
+  '6E': 125000, '6J': 12500000, '6B': 62500, '6A': 100000, '6C': 100000, M6E: 12500, // currency futures
+  BTC: 5, MBT: 0.1, ETH: 50, MET: 0.1,                                           // crypto futures
+};
+const MARKETS = ['Futures', 'Stocks', 'Options', 'Forex', 'Crypto', 'Commodities', 'Indices / CFDs'];
+const STYLES = ['Day trade', 'Swing', 'Long-term'];
+const SIZE_LABEL = { Futures: 'Contracts', Stocks: 'Shares', Options: 'Contracts', Forex: 'Lots', Crypto: 'Coins', Commodities: 'Contracts', 'Indices / CFDs': 'Lots' };
+const sizeLabel = (m) => SIZE_LABEL[m] || 'Size';
+// Older trades have no market: work it out from the symbol.
+const marketOf = (t) => t.Market || (POINT_VALUE[String(t.Instrument || '').toUpperCase()] ? 'Futures' : '');
+const styleOf = (t) => t.Style || 'Day trade';
+/** Dollars per 1.0 price move per unit of size, or NaN when Windage can't know it. */
+function multiplierFor(d) {
+  const sym = String(d.Instrument || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const m = marketOf(d);
+  if (POINT_VALUE[sym] && (m === 'Futures' || m === 'Commodities' || !m)) return POINT_VALUE[sym];
+  if (m === 'Stocks' || m === 'Crypto') return 1;
+  if (m === 'Options') return 100;
+  if (m === 'Forex' && /USD$/.test(sym) && sym.length === 6) return 100000;  // standard lot, USD-quoted pairs
+  return NaN;
+}
+const daysBetween = (a, b) => { const x = Date.parse(a + 'T12:00'), y = Date.parse(b + 'T12:00'); return Number.isFinite(x) && Number.isFinite(y) ? Math.max(0, Math.round((y - x) / 86400000)) : NaN; };
+function holdText(t) {
+  if (styleOf(t) !== 'Day trade' && t.ExitDate) { const n = daysBetween(t.Date, t.ExitDate); if (Number.isFinite(n)) return n === 0 ? 'Same day' : `${n} day${n === 1 ? '' : 's'}`; }
+  return t.Duration ? `${t.Duration} min` : '–';
+}
 
 function toast(msg, ms = 2600) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
@@ -74,7 +107,9 @@ let installPrompt = null;
 const charts = [];
 
 const acct = () => state.accounts.find((a) => a.id === state.activeAccountId) || state.accounts[0];
-const acctTrades = () => state.trades.filter((t) => t.accountId === state.activeAccountId);
+// Closed trades only: open swing / long-term positions stay out of stats until they're closed.
+const acctTrades = () => state.trades.filter((t) => t.accountId === state.activeAccountId && !t.Open);
+const openTrades = () => state.trades.filter((t) => t.accountId === state.activeAccountId && t.Open);
 const saveMeta = (patch) => store.saveMeta(patch).catch((e) => toast('Couldn’t sync: ' + e.message));
 
 /* ================= boot & auth ================= */
@@ -220,7 +255,7 @@ function renderAccountSelect() {
   $('#accountSelect').innerHTML = state.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === state.activeAccountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
 }
 
-const VIEWS = { dashboard: 'Dashboard', trades: 'Trades', coach: 'Coach', playbook: 'Playbook', prep: 'Daily journal', accounts: 'Accounts', settings: 'Settings' };
+const VIEWS = { dashboard: 'Dashboard', trades: 'Trades', coach: 'Coach', mind: 'Psychology clinic', playbook: 'Playbook', prep: 'Daily journal', accounts: 'Accounts', settings: 'Settings' };
 
 function route() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
@@ -231,7 +266,7 @@ function route() {
   }
   if (state.view === 'trades' && state.params.model !== undefined) state.filters = { ...state.filters, model: state.params.model };
   $$('[data-nav]').forEach((a) => {
-    const on = a.dataset.nav === state.view || (state.view === 'playbook' && a.dataset.nav === 'coach' && a.closest('.bottom-nav'));
+    const on = a.dataset.nav === state.view || (['playbook', 'mind'].includes(state.view) && a.dataset.nav === 'coach' && a.closest('.bottom-nav'));
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   $('#pageTitle').textContent = VIEWS[state.view];
@@ -247,9 +282,10 @@ function render() {
   const v = $('#view');
   paintPlanChip();
   if (locked() && state.view !== 'settings') { renderPaywall(v); return; }
-  ({ dashboard: renderDashboard, trades: renderTrades, coach: renderCoach, playbook: renderPlaybook, prep: renderPrep, accounts: renderAccounts, settings: renderSettings })[state.view](v);
-  if (state.view === 'coach' || state.view === 'playbook') {
-    v.insertAdjacentHTML('afterbegin', `<nav class="subtabs mobile-only" aria-label="Coach sections"><a href="#/coach" ${state.view === 'coach' ? 'aria-current="page"' : ''}>Insights</a><a href="#/playbook" ${state.view === 'playbook' ? 'aria-current="page"' : ''}>Playbook</a></nav>`);
+  ({ dashboard: renderDashboard, trades: renderTrades, coach: renderCoach, mind: renderMind, playbook: renderPlaybook, prep: renderPrep, accounts: renderAccounts, settings: renderSettings })[state.view](v);
+  if (['coach', 'mind', 'playbook'].includes(state.view) && !locked()) {
+    const cur = (x) => (state.view === x ? 'aria-current="page"' : '');
+    v.insertAdjacentHTML('afterbegin', `<nav class="subtabs mobile-only" aria-label="Coach sections"><a href="#/coach" ${cur('coach')}>Insights</a><a href="#/mind" ${cur('mind')}>Mindset</a><a href="#/playbook" ${cur('playbook')}>Playbook</a></nav>`);
   }
 }
 
@@ -330,8 +366,8 @@ function tradeRow(t) {
   return `<button class="trade-row" data-action="trade" data-id="${esc(t.id)}">
     <span class="when"><b>${esc(fmtDate(t.Date))}</b>${esc(t.Time && t.Time !== '--:--' ? t.Time : '')}</span>
     <span class="what"><span class="sess">${esc(t.Killzone || 'Trade')}</span>${t.Instrument ? `<span class="muted">${esc(t.Instrument)}</span>` : ''}${dir}${t.Model ? `<span class="tag model">${esc(t.Model)}</span>` : ''}${grade}${mist}${t.imported && !t.reviewed ? '<span class="tag img" title="Imported. Open it to add your notes.">New</span>' : ''}${img}</span>
-    <span class="r">${rTxt(r)}</span>
-    <span class="pnl ${cls(p)}">${signed(p)}</span>
+    <span class="r">${t.Open ? '' : rTxt(r)}</span>
+    <span class="pnl ${t.Open ? '' : cls(p)}">${t.Open ? 'Open' : signed(p)}</span>
   </button>`;
 }
 
@@ -457,7 +493,7 @@ function renderTrades(v) {
     <section class="panel">
       <form class="filters" id="filters" onsubmit="return false">
         <label class="field grow"><span>Search notes</span><input name="q" value="${esc(f.q)}" placeholder="e.g. displacement, revenge"></label>
-        <label class="field"><span>Session</span><select name="session">${opts(SESSIONS, f.session, 'All sessions')}</select></label>
+        <label class="field"><span>Session</span><select name="session">${opts([...SESSIONS, ...STYLES.slice(1)], f.session, 'All sessions')}</select></label>
         <label class="field"><span>Direction</span><select name="dir">${opts(['Long', 'Short'], f.dir, 'Both')}</select></label>
         <label class="field"><span>Result</span><select name="result"><option value="">All</option><option value="win" ${f.result === 'win' ? 'selected' : ''}>Winners</option><option value="loss" ${f.result === 'loss' ? 'selected' : ''}>Losers</option></select></label>
         <label class="field"><span>Grade</span><select name="grade">${opts(['A', 'B', 'C'], f.grade, 'Any grade')}</select></label>
@@ -467,6 +503,8 @@ function renderTrades(v) {
         <label class="field"><span>To</span><input type="date" name="to" value="${esc(f.to)}"></label>
       </form>
     </section>
+    ${openTrades().length ? `<section class="panel"><div class="panel-head"><h2>Open positions</h2><span class="muted">Not counted in stats until closed</span></div>
+      <div class="trade-list">${S.sortTrades(openTrades()).reverse().map(tradeRow).join('')}</div></section>` : ''}
     <section class="panel" id="tradeResults"></section>`;
   const paint = () => {
     const list = filteredTrades(), b = S.bucketStats(list);
@@ -511,10 +549,10 @@ async function openDetail(id) {
   const tagged = Array.isArray(t.Mistakes) ? t.Mistakes : [], noted = S.noteMistakes(t);
   const sh = openSheet(`${sheetHead(`${esc(fmtDate(t.Date, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))}${t.Time && t.Time !== '--:--' ? ' at ' + esc(t.Time) : ''}`)}
     <div class="sheet-body">
-      <div class="detail-hero"><div><p class="muted">${t.Model ? `<span class="tag model">${esc(t.Model)}</span> ` : ''}${esc(t.Killzone || '')} ${esc(t.Instrument || '')}</p><p class="big ${cls(p)}">${signed(p)}</p></div>
+      <div class="detail-hero"><div><p class="muted">${t.Model ? `<span class="tag model">${esc(t.Model)}</span> ` : ''}${esc(t.Killzone || '')} ${esc(t.Instrument || '')}</p><p class="big ${t.Open ? '' : cls(p)}">${t.Open ? 'Open position' : signed(p)}</p></div>
         <div style="text-align:right"><p class="num" style="font-size:22px;font-weight:600">${rTxt(r)}</p><p class="muted">${t.Grade && t.Grade !== 'N/A' ? `Grade ${esc(t.Grade)}` : ''}</p></div></div>
       <div class="detail-grid">
-        <div>Direction<b>${esc(t.Direction || '–')}</b></div><div>Size<b>${esc(t.Contracts || '–')}</b></div><div>Time in trade<b>${t.Duration ? esc(t.Duration) + ' min' : '–'}</b></div>
+        <div>Direction<b>${esc(t.Direction || '–')}</b></div><div>${esc(sizeLabel(marketOf(t)))}<b>${esc(t.Contracts || '–')}</b></div><div>${styleOf(t) === 'Day trade' ? 'Time in trade' : 'Held'}<b>${styleOf(t) !== 'Day trade' && !t.ExitDate && !t.Exit ? 'Still open' : esc(holdText(t))}</b></div>
         <div>Entry<b>${esc(t.Entry || '–')}</b></div><div>Stop<b>${esc(t.StopLoss || '–')}</b></div><div>Exit<b>${esc(t.Exit || '–')}</b></div>
         <div>Partials<b>${esc(t.Partials || 'None')}</b></div><div>Emotion<b>${esc(t.EmotionBefore || '–')}</b></div><div>News<b>${esc(t.NewsImpact || '–')}</b></div>
       </div>
@@ -595,7 +633,7 @@ function gradeFor(checked, total) {
 }
 
 function estimatePnl(d) {
-  const pv = POINT_VALUE[(d.Instrument || '').toUpperCase()];
+  const pv = multiplierFor(d);
   const ent = S.num(d.Entry), ext = S.num(d.Exit), size = S.num(d.Contracts) > 0 ? S.num(d.Contracts) : 1;
   if (!pv || !Number.isFinite(ent)) return NaN;
   const long = d.Direction !== 'Short';
@@ -626,13 +664,16 @@ function openEditor(existing = null) {
   const d = existing ? { ...existing } : {
     Date: todayIso(), Time: nowTime(), Killzone: sessionFor(nowTime()) || last?.Killzone || 'NY AM Session',
     Instrument: last?.Instrument || state.settings.instruments?.[0] || '', Direction: 'Long', Contracts: last?.Contracts || '',
+    Market: last ? marketOf(last) : (state.settings.market || 'Futures'), Style: last ? styleOf(last) : 'Day trade',
     NewsImpact: 'Low / None', EmotionBefore: 'Calm / Focused', Mistakes: [], RulesChecked: [],
   };
   if (existing && !Array.isArray(existing.Mistakes)) d.Mistakes = S.mistakesOf(existing);
+  if (existing) { d.Market = marketOf(existing) || 'Futures'; d.Style = styleOf(existing); }
+  const dayTrade = d.Style === 'Day trade';
   let image; // undefined = unchanged, string = new, null = removed
   let sessionTouched = !!existing;
   const rulesShown = existing?.RulesAll?.length ? [...new Set([...existing.RulesAll, ...checklist])] : checklist;
-  const instruments = [...new Set([...(state.settings.instruments || []), d.Instrument].filter(Boolean))];
+  const instruments = [...new Set([...(state.settings.instruments || []), ...acctTrades().map((t) => t.Instrument), d.Instrument].filter(Boolean))];
   const opt = (list, cur) => list.map((x) => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
   const models = [...new Set([...(state.settings.models || []), d.Model].filter(Boolean))];
 
@@ -642,18 +683,23 @@ function openEditor(existing = null) {
     <form class="sheet-body" id="tradeForm" novalidate>
       ${watch ? `<p class="watch"><b>Watch for:</b> ${esc(mistakeSentence(watch))}.</p>` : ''}
       <fieldset class="fs"><legend>When</legend>
+        <div class="field"><span>Type of trade</span><div class="seg" id="styleSeg">${STYLES.map((x) => `<button type="button" data-v="${x}" aria-pressed="${d.Style === x}">${x}</button>`).join('')}</div></div>
         <div class="grid-3">
-          <label class="field"><span>Date</span><input type="date" name="Date" value="${esc(d.Date)}" required></label>
-          <label class="field"><span>Entry time</span><input type="time" name="Time" value="${esc(d.Time && d.Time !== '--:--' ? d.Time : '')}"></label>
-          <label class="field"><span>Session</span><select name="Killzone">${opt([...new Set([...SESSIONS, d.Killzone].filter(Boolean))], d.Killzone)}</select></label>
+          <label class="field"><span>${dayTrade ? 'Date' : 'Entry date'}</span><input type="date" name="Date" value="${esc(d.Date)}" required></label>
+          <label class="field" data-day ${dayTrade ? '' : 'hidden'}><span>Entry time</span><input type="time" name="Time" value="${esc(d.Time && d.Time !== '--:--' ? d.Time : '')}"></label>
+          <label class="field" data-day ${dayTrade ? '' : 'hidden'}><span>Session</span><select name="Killzone">${opt([...new Set([...SESSIONS, d.Killzone].filter((x) => x && !STYLES.includes(x)))], d.Killzone)}</select></label>
+          <label class="field" data-hold ${dayTrade ? 'hidden' : ''}><span>Exit date</span><input type="date" name="ExitDate" value="${esc(d.ExitDate || '')}"><small>Leave empty while it's still open.</small></label>
         </div>
       </fieldset>
 
       <fieldset class="fs"><legend>Execution</legend>
         <div class="grid-3">
-          <label class="field"><span>Instrument</span><select name="Instrument"><option value="">–</option>${opt(instruments, d.Instrument)}</select></label>
+          <label class="field"><span>Market</span><select name="Market">${opt(MARKETS, d.Market)}</select></label>
+          <label class="field"><span>Instrument</span><input name="Instrument" list="instList" value="${esc(d.Instrument || '')}" style="text-transform:uppercase" placeholder="NQ, AAPL, EURUSD, BTC…" autocapitalize="characters" autocomplete="off" spellcheck="false"><datalist id="instList">${instruments.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
           <div class="field"><span>Direction</span><div class="seg" id="dirSeg">${['Long', 'Short'].map((x) => `<button type="button" data-v="${x}" aria-pressed="${d.Direction === x}">${x}</button>`).join('')}</div></div>
-          <label class="field"><span>Contracts</span><input type="number" inputmode="decimal" name="Contracts" min="0" step="any" value="${esc(d.Contracts)}"></label>
+        </div>
+        <div class="grid-3">
+          <label class="field"><span id="sizeLbl">${sizeLabel(d.Market)}</span><input type="number" inputmode="decimal" name="Contracts" min="0" step="any" value="${esc(d.Contracts)}"></label>
         </div>
         <div class="grid-3">
           <label class="field"><span>Entry</span><input type="number" inputmode="decimal" step="any" name="Entry" value="${esc(d.Entry)}"></label>
@@ -661,8 +707,8 @@ function openEditor(existing = null) {
           <label class="field"><span>Final exit</span><input type="number" inputmode="decimal" step="any" name="Exit" value="${esc(d.Exit)}"></label>
         </div>
         <div class="grid-2">
-          <label class="field"><span>Partials</span><input name="Partials" value="${esc(d.Partials)}" placeholder="19850 x 2, 19865 x 1"><small>Price and contracts closed at each partial.</small></label>
-          <label class="field"><span>Minutes in trade</span><input type="number" inputmode="numeric" min="0" name="Duration" value="${esc(d.Duration)}"></label>
+          <label class="field"><span>Partials</span><input name="Partials" value="${esc(d.Partials)}" placeholder="19850 x 2, 19865 x 1"><small>Price and amount closed at each partial.</small></label>
+          <label class="field" data-day ${dayTrade ? '' : 'hidden'}><span>Minutes in trade</span><input type="number" inputmode="numeric" min="0" name="Duration" value="${esc(d.Duration)}"></label>
         </div>
         <div class="grid-2">
           <label class="field"><span>Net P&amp;L ($)</span><input type="number" inputmode="decimal" step="any" name="PNL" value="${esc(d.PNL ?? '')}" placeholder="e.g. 450 or -200"></label>
@@ -712,7 +758,8 @@ function openEditor(existing = null) {
   const form = $('#tradeForm', sh);
   const val = (n) => form.elements[n]?.value ?? '';
   const draft = () => ({
-    Date: val('Date'), Time: val('Time'), Killzone: val('Killzone'), Instrument: val('Instrument'),
+    Style: $('#styleSeg [aria-pressed=true]', sh)?.dataset.v || 'Day trade', Market: val('Market'),
+    Date: val('Date'), Time: val('Time'), Killzone: val('Killzone'), Instrument: val('Instrument').trim().toUpperCase(), ExitDate: val('ExitDate'),
     Direction: $('#dirSeg [aria-pressed=true]', sh)?.dataset.v || 'Long',
     Contracts: val('Contracts'), Entry: val('Entry'), StopLoss: val('StopLoss'), Exit: val('Exit'), Partials: val('Partials'), Duration: val('Duration'),
     PNL: val('PNL'), NewsImpact: val('NewsImpact'),
@@ -729,8 +776,11 @@ function openEditor(existing = null) {
     const r = S.realizedR({ entry: x.Entry, stop: x.StopLoss, exit: x.Exit, contracts: x.Contracts, direction: x.Direction, partials: x.Partials });
     form.elements.RRView.value = Number.isFinite(r) ? rTxt(r) : '';
     const est = estimatePnl(x);
-    const risk = S.num(x.Entry) && S.num(x.StopLoss) && POINT_VALUE[x.Instrument] ? Math.abs(S.num(x.Entry) - S.num(x.StopLoss)) * POINT_VALUE[x.Instrument] * (S.num(x.Contracts) || 1) : NaN;
+    const mult = multiplierFor(x);
+    const risk = S.num(x.Entry) && S.num(x.StopLoss) && Number.isFinite(mult) ? Math.abs(S.num(x.Entry) - S.num(x.StopLoss)) * mult * (S.num(x.Contracts) || 1) : NaN;
+    const sh_ = stopHint({ ...x, id: existing?.id }, acctTrades());
     $('#calcLine', sh).innerHTML = [
+      sh_ ? `<span class="stop-hint">${esc(sh_)}</span>` : '',
       Number.isFinite(risk) ? `<span>Risk <b>${bal(risk)}</b></span>` : '',
       Number.isFinite(est) ? `<span>From prices <b class="${cls(est)}">${signed(est)}</b> before fees ${x.PNL === '' ? '<button type="button" class="link" id="useEst">Use this</button>' : ''}</span>` : '',
     ].join('');
@@ -758,6 +808,16 @@ function openEditor(existing = null) {
     if (e.target.name === 'Time' && !sessionTouched) { const s = sessionFor(e.target.value); if (s) form.elements.Killzone.value = s; }
     recalc();
   });
+  $('#styleSeg', sh).addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    $$('#styleSeg button', sh).forEach((x) => x.setAttribute('aria-pressed', x === b));
+    const day = b.dataset.v === 'Day trade';
+    $$('[data-day]', sh).forEach((el) => { el.hidden = !day; });
+    $$('[data-hold]', sh).forEach((el) => { el.hidden = day; });
+    form.elements.Date.previousElementSibling.textContent = day ? 'Date' : 'Entry date';
+    recalc();
+  });
+  form.elements.Market.addEventListener('change', () => { $('#sizeLbl', sh).textContent = sizeLabel(form.elements.Market.value); });
   $('#dirSeg', sh).addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; $$('#dirSeg button', sh).forEach((x) => x.setAttribute('aria-pressed', x === b)); recalc(); });
   $('#emoChips', sh).addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; $$('#emoChips button', sh).forEach((x) => x.setAttribute('aria-pressed', x === b)); });
   $('#mistakeChips', sh).addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); hints(); });
@@ -792,7 +852,12 @@ function openEditor(existing = null) {
     err.hidden = true;
     if (!x.Date) { err.textContent = 'Pick the date of the trade.'; err.hidden = false; return; }
     let pnl = S.num(x.PNL);
-    if (!Number.isFinite(pnl)) {
+    const dayTrade = x.Style === 'Day trade';
+    // A swing or long-term trade with no exit yet is saved as an open position.
+    const isOpen = !dayTrade && !Number.isFinite(pnl) && !Number.isFinite(S.num(x.Exit)) && !x.ExitDate;
+    if (isOpen) pnl = 0;
+    if (!dayTrade) { x.Killzone = x.Style; x.Duration = ''; } else { x.ExitDate = ''; }
+    if (!isOpen && !Number.isFinite(pnl)) {
       const est = estimatePnl(x);
       if (Number.isFinite(est)) pnl = est;
       else { err.textContent = 'Enter the net P&L in dollars (use a minus sign for a loss).'; err.hidden = false; form.elements.PNL.focus(); return; }
@@ -805,7 +870,8 @@ function openEditor(existing = null) {
       ...base, ...x,
       id: existing ? String(existing.id) : newId(),
       accountId: existing?.accountId || state.activeAccountId,
-      Time: x.Time || '--:--',
+      Time: dayTrade ? x.Time || '--:--' : '--:--',
+      Open: isOpen,
       PNL: pnl, RR: Number.isFinite(r) ? Math.round(r * 100) / 100 : null,
       RulesAll: rulesAll, Grade: grade,
       ChecklistScore: `${x.RulesChecked.length}/${rulesAll.length}`, Setups: `${x.RulesChecked.length}/${rulesAll.length} rules met`,
@@ -821,7 +887,8 @@ function openEditor(existing = null) {
       if (i >= 0) state.trades[i] = trade; else state.trades.push(trade);
       const [yy, mm] = trade.Date.split('-').map(Number); state.cal = { y: yy, m: mm - 1 };
       const echo = mistakeEcho(trade, acctTrades());
-      if (echo && echo.n >= 2) toast(echo.text, 6500); else toast(existing ? 'Changes saved' : 'Trade saved');
+      if (isOpen) toast('Saved as an open position. Edit it when you close it.', 4000);
+      else if (echo && echo.n >= 2) toast(echo.text, 6500); else toast(existing ? 'Changes saved' : 'Trade saved');
       if (another) { closeSheet(); render(); openEditor(); const f = $('#tradeForm'); f.elements.Date.value = trade.Date; f.elements.Killzone.value = trade.Killzone; f.elements.Instrument.value = trade.Instrument; }
       else { closeSheet(); render(); }
     } catch (e) {
@@ -862,6 +929,67 @@ function repeatHtml(tr) {
   </section>`;
 }
 
+function stopsHtml(tr) {
+  const sp = stopProfile(tr);
+  if (sp.n < 5) return `<section class="panel"><div class="panel-head"><h2>Your stops</h2></div><p class="muted">Fill in the stop loss on at least 5 trades and Windage will show whether your stops are in the right place.</p></section>`;
+  const rows = sp.byInstrument.slice(0, 5);
+  return `<section class="panel">
+    <div class="panel-head"><h2>Your stops</h2><span class="sub">From ${sp.n} trades with a stop logged</span></div>
+    ${sp.advice.length ? `<div class="insights">${sp.advice.slice(0, 4).map((a) => insightHtml({ ...a, confidence: a.n >= 10 ? 'solid' : 'early' })).join('')}</div>` : '<p class="muted">Your stops look consistent: the ones that get hit aren\'t tighter than your winners. Keep placing them at structure.</p>'}
+    ${rows.length ? `<div class="table-scroll" style="margin-top:16px"><table class="bucket-table"><thead><tr><th>Instrument</th><th>Trades</th><th>Usual stop on winners</th><th>Hit the stop</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${esc(g.sym)}</td><td>${g.n}</td><td>${Number.isFinite(g.winLow) ? `${+g.winLow.toFixed(2)}–${+g.winHigh.toFixed(2)}${g.unit === '%' ? '%' : ' pts'}` : '–'}</td><td>${Math.round(g.stopRate * 100)}%</td></tr>`).join('')}</tbody></table></div>` : ''}
+    <details class="stop-rules"><summary>Where a stop belongs</summary><ul>${STOP_RULES.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></details>
+  </section>`;
+}
+
+function renderMind(v) {
+  const tr = acctTrades();
+  if (tr.length < 5) {
+    v.innerHTML = `<section class="panel empty"><h3>The clinic needs a few trades first</h3><p>Log at least 5 trades with how you felt before entering and any mistakes. The clinic then shows which habits cost you, when they happen, and how to reset.</p><button class="btn btn-primary" data-action="log">Log a trade</button></section>`;
+    return;
+  }
+  const c = clinic(tr);
+  const have = new Set((state.settings.checklist || []).map((x) => x.toLowerCase()));
+  const pctTxt = (x) => `${Math.round(x * 100)}%`;
+  const top = c.conditions[0];
+  v.innerHTML = `
+    <section class="panel coach-hero">
+      <div>
+        <h2>${top && top.cost < 0 ? `Your costliest habit: ${esc(top.name)}` : 'Your head is in a good place'}</h2>
+        <p>${top && top.cost < 0 ? `It showed up on ${top.n} trades and cost ${plain(Math.abs(top.cost))}. Below is what triggers it and how to reset.` : 'No habit is costing you money yet. Keep logging how you feel before each trade so the clinic can spot patterns early.'}</p>
+      </div>
+    </section>
+
+    <div class="row-even">
+      <section class="panel">
+        <div class="panel-head"><h2>After a loss</h2></div>
+        <p class="mind-stat"><b class="num ${cls(c.afterLoss.expectancy)}">${c.afterLoss.n ? signed(c.afterLoss.expectancy) : '–'}</b><span>average trade right after a loss (${c.afterLoss.n} trades, ${pctTxt(c.afterLoss.winRate)} won)</span></p>
+        <p class="mind-stat"><b class="num ${cls(c.afterWin.expectancy)}">${c.afterWin.n ? signed(c.afterWin.expectancy) : '–'}</b><span>average trade right after a win (${c.afterWin.n} trades)</span></p>
+        <p class="mind-stat"><b class="num ${cls(c.base.expectancy)}">${signed(c.base.expectancy)}</b><span>your average trade overall</span></p>
+        ${c.tiltDays ? `<p class="do"><b>Tilt check:</b> ${c.tiltDays} day${c.tiltDays === 1 ? '' : 's'} you kept trading after two losses in a row. The trades after that made <b class="${cls(c.tiltCost)}">${signed(c.tiltCost)}</b>.</p>` : ''}
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>How you felt before entering</h2></div>
+        ${c.emotions.length ? `<div class="mind-emotions">${c.emotions.map((e) => `<div><span>${esc(e.key)}</span><b class="num ${cls(e.expectancy)}">${signed(e.expectancy)}</b><small class="muted">${e.n} trades, ${pctTxt(e.winRate)} won</small></div>`).join('')}</div><p class="help" style="margin-top:12px">Average P&amp;L per trade for each feeling. Before you trade, notice which one you're in.</p>` : '<p class="muted">Pick how you felt before entering when you log trades.</p>'}
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head"><h2>What's costing you</h2><span class="sub">From your tags, notes and feelings</span></div>
+      ${c.conditions.length ? `<div class="mind-list">${c.conditions.map((x) => `<article class="mind-card">
+        <div class="mind-top"><h3>${esc(x.name)}</h3><b class="num ${cls(x.cost)}">${signed(x.cost)}</b></div>
+        <p class="muted">${x.n} trades, ${x.last30} in the last 30 days, ${pctTxt(x.winRate)} won${x.quickReentries ? `. Includes ${x.quickReentries} re-entries within 15 minutes of a loss` : ''}.</p>
+        <p><b>Why it happens.</b> ${esc(x.why)}</p>
+        <div class="mind-reset"><b>Reset routine</b><ol>${x.reset.map((r) => `<li>${esc(r)}</li>`).join('')}</ol></div>
+        ${have.has(x.rule.toLowerCase()) ? `<p class="muted">✓ “${esc(x.rule)}” is on your checklist.</p>` : `<button class="btn btn-ghost" data-add-rule="${esc(x.rule)}">Add “${esc(x.rule)}” to my checklist</button>`}
+      </article>`).join('')}</div>` : '<p class="muted">Nothing yet. Tag mistakes and pick how you felt when you log, or just describe it in your reflection.</p>'}
+    </section>
+    <p class="help" style="text-align:center">The clinic looks at trading habits, not your health. If trading is affecting your sleep, mood or money at home, talk to someone you trust.</p>`;
+  $$('[data-add-rule]', v).forEach((b) => b.addEventListener('click', () => {
+    state.settings.checklist = [...(state.settings.checklist || []), b.dataset.addRule];
+    saveMeta({ settings: state.settings }); toast('Added to your checklist'); render();
+  }));
+}
+
 function renderCoach(v) {
   const scopeAll = state.coachScope === 'all';
   const tr = scopeAll ? state.trades : acctTrades();
@@ -894,6 +1022,8 @@ function renderCoach(v) {
     </section>
 
     ${repeatHtml(tr)}
+
+    ${stopsHtml(tr)}
 
     <section class="panel">
       <div class="panel-head"><h2>Fix these first</h2><span class="sub">Ranked by money lost</span></div>
@@ -1319,7 +1449,7 @@ function openShareCard(t) {
       hasR && showMoney ? ['Realized', rTxt(r), r > 0 ? 'pos' : r < 0 ? 'neg' : ''] : ['Session', t.Killzone || '–'],
       ['Grade', t.Grade && t.Grade !== 'N/A' ? t.Grade : '–'],
       ['Checklist', t.ChecklistScore || '–'],
-      ['Entry', t.Entry || '–'], ['Exit', t.Exit || '–'], ['Time in trade', t.Duration ? `${t.Duration} min` : '–'],
+      ['Entry', t.Entry || '–'], ['Exit', t.Exit || '–'], [styleOf(t) === 'Day trade' ? 'Time in trade' : 'Held', holdText(t)],
     ];
     drawShareCard(canvas, {
       date: fmtDate(t.Date, { month: 'short', day: 'numeric', year: 'numeric' }),
@@ -1520,7 +1650,7 @@ function renderSettings(v) {
             <label class="field"><span>Max trades per day</span><input type="number" min="0" name="maxTradesPerDay" value="${esc(s.maxTradesPerDay ?? '')}"></label>
             <label class="field"><span>Daily loss limit ($)</span><input type="number" min="0" name="dailyLossLimit" value="${esc(s.dailyLossLimit ?? '')}"></label>
           </div>
-          <label class="field"><span>Instruments you trade</span><input name="instruments" value="${esc((s.instruments || []).join(', '))}"><small>Comma separated. NQ, MNQ, ES, MES, YM, RTY, CL and GC also estimate P&amp;L from your prices.</small></label>
+          <label class="field"><span>Instruments you trade</span><input name="instruments" value="${esc((s.instruments || []).join(', '))}"><small>Comma separated, any market: NQ, AAPL, EURUSD, BTC, GC… Futures, stocks, options, crypto and USD forex pairs also estimate P&amp;L from your prices.</small></label>
           <div class="grid-2">
             <label class="field"><span>Your name</span><input name="displayName" value="${esc(state.profile?.displayName || '')}"></label>
             <label class="field"><span>Instagram handle</span><input name="handle" value="${esc(state.profile?.handle || '')}" placeholder="yourname"><small>Shown on share cards.</small></label>
@@ -1620,7 +1750,7 @@ function exportExcel() {
   const tr = S.sortTrades(acctTrades());
   const wb = XLSX.utils.book_new();
   const rows = tr.map((t) => ({
-    Date: t.Date, Time: t.Time, Session: t.Killzone, Instrument: t.Instrument || '', Direction: t.Direction, Contracts: S.num(t.Contracts) || '',
+    Date: t.Date, Time: t.Time, Session: t.Killzone, Type: styleOf(t), Market: marketOf(t), Instrument: t.Instrument || '', Direction: t.Direction, Size: S.num(t.Contracts) || '', 'Exit date': t.ExitDate || '',
     Entry: S.num(t.Entry) || '', Stop: S.num(t.StopLoss) || '', Exit: S.num(t.Exit) || '', Partials: t.Partials || '', 'Minutes in trade': S.num(t.Duration) || '',
     'P&L': S.pnlOf(t), R: Number.isFinite(S.rOf(t)) ? S.rOf(t) : '', Model: t.Model || '', Grade: t.Grade, Checklist: t.ChecklistScore || '', 'Rules ticked': (t.RulesChecked || []).join('; '),
     Emotion: t.EmotionBefore || '', News: t.NewsImpact || '', Mistakes: S.mistakesOf(t).join('; '), Reflection: t.Improvement || '', 'Daily bias': S.biasRelation(t, state.prep),

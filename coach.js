@@ -34,6 +34,7 @@ const TAG_ACTIONS = {
   'Against daily bias': 'Only take trades in the direction of your pre-market bias.',
   'Entered too early': 'Wait for the candle to close and confirm the displacement before entering.',
   'Moved / widened stop': 'Your stop is placed before entry and only ever moves toward profit.',
+  'Stop too tight': 'Put the stop past the order block or the wick that swept liquidity, with a small buffer. If that\'s too much risk, take fewer contracts.',
   'Cut winner early': 'Leave one contract running to the draw on liquidity you marked in prep.',
   'Held loser too long': 'When price closes through your invalidation, you are out. No hoping.',
   'Oversized': 'Pick one size per account and stick to it for 20 trades.',

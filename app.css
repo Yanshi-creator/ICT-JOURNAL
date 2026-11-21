@@ -680,3 +680,26 @@ label.drop input[type=file] { display: none; }
 }
 .lp-legal { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: flex-end; }
 .plan-legal { font-size: 13px; }
+
+/* Stops + psychology clinic */
+.stop-hint { flex-basis: 100%; color: var(--warn); font-weight: 500; }
+.stop-rules { margin-top: 16px; }
+.stop-rules summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.stop-rules ul { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 6px; color: var(--ink-2); font-size: 14px; }
+.mind-stat { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+.mind-stat b { font: 600 20px/1 var(--font-num); min-width: 84px; }
+.mind-stat span { color: var(--ink-2); font-size: 14px; }
+.mind-emotions { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.mind-emotions div { background: var(--surface-2); border-radius: 10px; padding: 12px; display: grid; gap: 4px; }
+.mind-emotions span { font-size: 13px; color: var(--ink-2); }
+.mind-emotions b { font: 600 18px/1.1 var(--font-num); }
+.mind-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.mind-card { background: var(--surface-2); border-radius: 12px; padding: 16px; display: grid; gap: 10px; align-content: start; }
+.mind-card p { font-size: 14px; color: var(--ink-2); }
+.mind-card p b { color: var(--ink); }
+.mind-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.mind-top h3 { font-size: 16px; }
+.mind-top b { font: 600 18px/1 var(--font-num); white-space: nowrap; }
+.mind-reset { font-size: 14px; }
+.mind-reset ol { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; color: var(--ink-2); }
+.mind-card .btn { justify-self: start; white-space: normal; text-align: left; height: auto; min-height: 40px; padding: 8px 14px; line-height: 1.35; }

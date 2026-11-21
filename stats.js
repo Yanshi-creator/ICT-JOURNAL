@@ -7,6 +7,7 @@ export const MISTAKE_TAGS = [
   'Entered too early',
   'Hesitated / missed entry',
   'Moved / widened stop',
+  'Stop too tight',
   'Cut winner early',
   'Held loser too long',
   'Oversized',
@@ -27,6 +28,7 @@ const NOTE_RULES = {
   'Entered too early': [`(?:too )?early entry`, `entered (?:a bit |way )?(?:too )?early`, `got in (?:too )?early`, `before (?:the )?(?:candle )?(?:close|confirmation|displacement|ifvg|mss|bos|shift)`, `anticipat${W}`, `front[- ]?r[au]n${W}`, `should(?:['’]?ve| have) waited`, `didn['’]?t wait for (?:the )?(?:close|confirmation|displacement|ifvg|retrace|candle)`],
   'Hesitated / missed entry': [`hesitat${W}`, `missed (?:the |my )?(?:entry|trade|move|setup)`, `(?:didn['’]?t|did not) (?:take|pull the trigger on) (?:it|the trade|the setup|the entry)`, 'froze', `second[- ]guess${W}`, `too late (?:to enter|on the entry)`],
   'Moved / widened stop': [`mov${W} (?:my |the )?(?:stop|sl)(?! (?:to|at) (?:be|b/e|breakeven|break even|entry|profit))`, `widen${W} (?:my |the )?(?:stop|sl)`, `(?:stop|sl) (?:wider|further)`, `remov${W} (?:my |the )?(?:stop|sl)`],
+  'Stop too tight': [`stop(?:ped)?[- ]?hunt${W}`, `swept my (?:stop|sl)`, `(?:stop|sl) (?:was )?(?:too )?(?:tight|close)`, `tight (?:stop|sl)`, `wick${W} me out`, `got wicked`, `stopped (?:me )?out (?:and |then )(?:it |price )?(?:ran|went|reversed|flew|moved)`],
   'Cut winner early': [`cut (?:it|the trade|the winner|my winner|profits?|the runner)(?: short| early| too early)?`, `closed (?:it |the trade )?(?:too |way )?early`, `(?:took|take) (?:profits?|tp|partials?) too (?:early|soon)`, `exit${W} (?:too )?early`, 'left money', `scared out`, 'paper hand', `should(?:['’]?ve| have) held`, `didn['’]?t (?:hold|let it run)`],
   'Held loser too long': [`held (?:the |a |my |onto the )?(?:loser|losing|loss)`, `(?:didn['’]?t|did not) (?:take|cut) (?:the |my )?loss`, `hop${W} (?:it|price) (?:would )?(?:come|comes|came) back`, `held (?:past|through) (?:my |the )?(?:stop|invalidation)`],
   'Oversized': [`oversiz${W}`, `over[- ]sized`, `too (?:big|large|heavy|many contracts|much size)`, `siz${W} up`, `risk${W} too much`, 'heavy size'],
@@ -300,6 +302,11 @@ function hourBucket(t) {
 }
 
 function durationBucket(t) {
+  if (t.Style && t.Style !== 'Day trade') {
+    const days = Math.round((Date.parse((t.ExitDate || t.Date) + 'T12:00') - Date.parse(t.Date + 'T12:00')) / 86400000);
+    if (!Number.isFinite(days)) return null;
+    return days <= 7 ? 'Up to a week' : days <= 30 ? '1–4 weeks' : days <= 180 ? '1–6 months' : 'Over 6 months';
+  }
   const d = num(t.Duration);
   if (!Number.isFinite(d)) return null;
   if (d < 5) return 'Under 5 min';
@@ -319,6 +326,8 @@ export const DIMENSIONS = [
   { id: 'hour', label: 'Time of day', key: hourBucket },
   { id: 'news', label: 'News', key: (t) => t.NewsImpact },
   { id: 'instrument', label: 'Instrument', key: (t) => t.Instrument },
+  { id: 'market', label: 'Market', key: (t) => t.Market || null },
+  { id: 'style', label: 'Type of trade', key: (t) => t.Style || 'Day trade' },
   { id: 'ordinal', label: 'Trade number of the day', key: (t) => ['1st trade', '2nd trade', '3rd trade or later'][Math.min(t._ordinal, 2)] },
   { id: 'after', label: 'What came before', key: (t) => t._after },
   { id: 'duration', label: 'Time in trade', key: durationBucket },
