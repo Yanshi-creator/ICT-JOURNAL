@@ -3,6 +3,7 @@ import * as S from './stats.js';
 import { buildCoach, weeklyReview, guardrails, money, pct, plain, TAG_ACTIONS } from './coach.js';
 import { repeatMistakes, mistakeSentence, mistakeEcho, recurringPhrases } from './patterns.js';
 import { BILLING, billingStatus, needsRecheck, activateLicense, validateLicense, paymentsReady, emailCode } from './billing.js';
+import { GRADES, weekRange, inWeek, gradeOf, defaultWeekOffset, weekSummary } from './review.js';
 import { rememberLinks, storeMode, readLocal, dropLocal, cleanCode, randomCode, affiliateNumbers } from './growth.js';
 
 rememberLinks();
@@ -264,18 +265,20 @@ function renderAccountSelect() {
   $('#accountSelect').innerHTML = state.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === state.activeAccountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
 }
 
-const VIEWS = { dashboard: 'Dashboard', trades: 'Trades', coach: 'Coach', mind: 'Psychology clinic', playbook: 'Playbook', prep: 'Daily journal', accounts: 'Accounts', settings: 'Settings', owner: 'Codes & affiliates' };
+const VIEWS = { dashboard: 'Dashboard', trades: 'Trades', coach: 'Coach', review: 'Weekly review', mind: 'Psychology clinic', playbook: 'Playbook', prep: 'Daily journal', accounts: 'Accounts', settings: 'Settings', owner: 'Codes & affiliates' };
 
 function route() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
+  const before = state.view;
   state.view = VIEWS[path] ? path : 'dashboard';
+  if (state.view === 'review' && before !== 'review') Object.assign(rv, { offset: null, idx: 0, flipped: false, summary: false, cards: false });
   state.params = Object.fromEntries(new URLSearchParams(query || ''));
   if (state.view === 'trades' && state.params.date) {
     state.filters = { ...state.filters, from: state.params.date, to: state.params.date };
   }
   if (state.view === 'trades' && state.params.model !== undefined) state.filters = { ...state.filters, model: state.params.model };
   $$('[data-nav]').forEach((a) => {
-    const on = a.dataset.nav === state.view || (['playbook', 'mind'].includes(state.view) && a.dataset.nav === 'coach' && a.closest('.bottom-nav'));
+    const on = a.dataset.nav === state.view || (['playbook', 'mind', 'review'].includes(state.view) && a.dataset.nav === 'coach' && a.closest('.bottom-nav'));
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   $('#pageTitle').textContent = VIEWS[state.view];
@@ -291,10 +294,10 @@ function render() {
   const v = $('#view');
   paintPlanChip();
   if (locked() && state.view !== 'settings') { renderPaywall(v); return; }
-  ({ owner: renderOwner, dashboard: renderDashboard, trades: renderTrades, coach: renderCoach, mind: renderMind, playbook: renderPlaybook, prep: renderPrep, accounts: renderAccounts, settings: renderSettings })[state.view](v);
-  if (['coach', 'mind', 'playbook'].includes(state.view) && !locked()) {
+  ({ review: renderReview, owner: renderOwner, dashboard: renderDashboard, trades: renderTrades, coach: renderCoach, mind: renderMind, playbook: renderPlaybook, prep: renderPrep, accounts: renderAccounts, settings: renderSettings })[state.view](v);
+  if (['coach', 'review', 'mind', 'playbook'].includes(state.view) && !locked()) {
     const cur = (x) => (state.view === x ? 'aria-current="page"' : '');
-    v.insertAdjacentHTML('afterbegin', `<nav class="subtabs mobile-only" aria-label="Coach sections"><a href="#/coach" ${cur('coach')}>Insights</a><a href="#/mind" ${cur('mind')}>Mindset</a><a href="#/playbook" ${cur('playbook')}>Playbook</a></nav>`);
+    v.insertAdjacentHTML('afterbegin', `<nav class="subtabs mobile-only" aria-label="Coach sections"><a href="#/coach" ${cur('coach')}>Insights</a><a href="#/review" ${cur('review')}>Review</a><a href="#/mind" ${cur('mind')}>Mindset</a><a href="#/playbook" ${cur('playbook')}>Playbook</a></nav>`);
   }
 }
 
@@ -429,6 +432,7 @@ function renderDashboard(v) {
 
   v.innerHTML = `
     ${g.alerts.map((x) => `<div class="alert ${/Take 30/.test(x) ? 'calm' : ''}">${esc(x)}</div>`).join('')}
+    ${reviewNudgeHtml()}
     ${ladderHtml(a, st, per)}
     ${tr.length ? `
     ${kpisHtml(core, coach?.discipline)}
@@ -559,7 +563,8 @@ async function openDetail(id) {
   const sh = openSheet(`${sheetHead(`${esc(fmtDate(t.Date, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))}${t.Time && t.Time !== '--:--' ? ' at ' + esc(t.Time) : ''}`)}
     <div class="sheet-body">
       <div class="detail-hero"><div><p class="muted">${t.Model ? `<span class="tag model">${esc(t.Model)}</span> ` : ''}${esc(t.Killzone || '')} ${esc(t.Instrument || '')}</p><p class="big ${t.Open ? '' : cls(p)}">${t.Open ? 'Open position' : signed(p)}</p></div>
-        <div style="text-align:right"><p class="num" style="font-size:22px;font-weight:600">${rTxt(r)}</p><p class="muted">${t.Grade && t.Grade !== 'N/A' ? `Grade ${esc(t.Grade)}` : ''}</p></div></div>
+        <div style="text-align:right"><p class="num" style="font-size:22px;font-weight:600">${rTxt(r)}</p><p class="muted">${t.Grade && t.Grade !== 'N/A' ? `Grade ${esc(t.Grade)}` : ''}</p>${gradeOf(t) ? `<span class="rv-badge g-${gradeOf(t)}" title="Your weekly-review rating">Reviewed ${gradeOf(t)}</span>` : ''}</div></div>
+      ${t.Review?.lesson ? `<div class="note-box"><b>Lesson:</b> ${esc(t.Review.lesson)}</div>` : ''}
       <div class="detail-grid">
         <div>Direction<b>${esc(t.Direction || '–')}</b></div><div>${esc(sizeLabel(marketOf(t)))}<b>${esc(t.Contracts || '–')}</b></div><div>${styleOf(t) === 'Day trade' ? 'Time in trade' : 'Held'}<b>${styleOf(t) !== 'Day trade' && !t.ExitDate && !t.Exit ? 'Still open' : esc(holdText(t))}</b></div>
         <div>Entry<b>${esc(t.Entry || '–')}</b></div><div>Stop<b>${esc(t.StopLoss || '–')}</b></div><div>Exit<b>${esc(t.Exit || '–')}</b></div>
@@ -1507,6 +1512,170 @@ function affCardHtml(a, refs) {
     </div>
     <div class="aff-actions"><button class="btn btn-ghost btn-sm" data-copy="${esc(link)}">Copy their link</button><button class="btn btn-ghost btn-sm" data-copy-report="${esc(report)}" ${n.unchecked ? 'disabled' : ''}>Copy report</button></div>
   </article>`;
+}
+
+
+/* ================= weekly review (flashcards) ================= */
+const rv = { offset: null, idx: 0, flipped: false, summary: false, cards: false };
+const GRADE_VERDICT = {
+  A: { win: 'Textbook trade, and it paid. This is the one to repeat.', loss: 'Textbook trade that lost. That’s fine: good trades lose sometimes. Keep taking them.' },
+  B: { win: 'Good trade with small slips. Tighten those up and it’s an A.', loss: 'Right idea, small slips. Check whether the slips caused the loss.' },
+  C: { win: 'Sloppy trade that still paid. Be careful: winning on broken rules teaches the wrong habit.', loss: 'Sloppy trade, and it cost you. The rules you broke are the lesson here.' },
+  D: { win: 'Lucky win. You shouldn’t have taken it, so don’t count this as a skill.', loss: 'A trade you shouldn’t have taken. Skipping trades like this is the easiest money you’ll make.' },
+};
+const weekLabel = (w) => `${fmtDate(w.start)} – ${fmtDate(w.end)}`;
+
+function reviewList() {
+  const w = weekRange(rv.offset);
+  return { w, list: S.sortTrades(acctTrades().filter((t) => inWeek(t, w))) };
+}
+
+// A small card on the dashboard when there are trades waiting to be rated.
+function reviewNudgeHtml() {
+  const tr = acctTrades();
+  for (const off of [0, -1]) {
+    const w = weekRange(off), todo = tr.filter((t) => inWeek(t, w) && !gradeOf(t)).length;
+    const day = new Date().getDay(); // nudge Friday to Monday
+    if (todo && (off === -1 ? day === 1 || day === 0 : day >= 5 || day === 0)) {
+      return `<section class="panel rv-nudge"><div><h2>Weekly review</h2><p class="muted">${todo} trade${todo === 1 ? '' : 's'} from ${off === 0 ? 'this week' : 'last week'} to rate. About ${Math.max(1, Math.round(todo * 0.5))} minute${todo > 2 ? 's' : ''}.</p></div><a class="btn btn-primary" href="#/review">Start review</a></section>`;
+    }
+  }
+  return '';
+}
+
+function renderReview(v) {
+  const all = acctTrades();
+  if (rv.offset === null) rv.offset = defaultWeekOffset(all);
+  const { w, list } = reviewList();
+  const nav = `<div class="rv-weeknav">
+      <button class="btn btn-ghost btn-sm" data-rv-week="-1" aria-label="Previous week">‹</button>
+      <b>${rv.offset === 0 ? 'This week' : rv.offset === -1 ? 'Last week' : weekLabel(w)}</b><span class="muted">${weekLabel(w)}</span>
+      <button class="btn btn-ghost btn-sm" data-rv-week="1" aria-label="Next week" ${rv.offset >= 0 ? 'disabled' : ''}>›</button>
+    </div>`;
+  const wireNav = () => $$('[data-rv-week]', v).forEach((b) => b.addEventListener('click', () => { rv.offset += Number(b.dataset.rvWeek); rv.idx = 0; rv.flipped = false; rv.summary = false; rv.cards = false; renderReview(v); }));
+
+  if (!list.length) {
+    v.innerHTML = `${nav}<section class="panel empty"><h3>No trades this week</h3><p>Pick another week with the arrows, or log some trades first.</p></section>`;
+    wireNav(); return;
+  }
+  const unrated = list.findIndex((t) => !gradeOf(t));
+  if (rv.summary || (unrated === -1 && !rv.cards)) { renderReviewSummary(v, nav, list, w); wireNav(); return; }
+  if (!rv.cards) { rv.idx = Math.max(0, unrated); rv.cards = true; }  // first open: jump to the first card not yet rated
+  rv.idx = Math.min(rv.idx, list.length - 1);
+  const t = list[rv.idx], g = gradeOf(t), p = S.pnlOf(t), r = S.rOf(t);
+  const rules = t.RulesAll?.length ? `${(t.RulesChecked || []).length}/${t.RulesAll.length}` : '–';
+  const tagged = Array.isArray(t.Mistakes) ? t.Mistakes : [];
+  const verdict = g ? GRADE_VERDICT[g][p >= 0 ? 'win' : 'loss'] : '';
+
+  v.innerHTML = `${nav}
+    <div class="rv-progress" aria-label="Card ${rv.idx + 1} of ${list.length}"><span style="width:${((rv.idx + (g ? 1 : 0)) / list.length) * 100}%"></span></div>
+    <p class="rv-count muted">Card ${rv.idx + 1} of ${list.length}</p>
+    <div class="rv-card ${rv.flipped ? 'flipped' : ''}">
+      <div class="rv-inner">
+        <section class="rv-face rv-front panel" ${rv.flipped ? 'aria-hidden="true"' : ''}>
+          <div class="rv-img" id="rvImg">${t.hasImage || t.ChartImage ? '<span class="muted">Loading chart…</span>' : '<span class="muted">No chart screenshot</span>'}</div>
+          <p class="rv-meta">${esc(fmtDate(t.Date, { weekday: 'short', month: 'short', day: 'numeric' }))}${t.Time && t.Time !== '--:--' ? ` · ${esc(t.Time)}` : ''} · <b>${esc(t.Instrument || '–')}</b> · ${esc(t.Direction || '')}</p>
+          <div class="chips">${t.Model ? `<span class="tag model">${esc(t.Model)}</span>` : ''}${t.Killzone ? `<span class="tag">${esc(t.Killzone)}</span>` : ''}</div>
+          <div class="rv-facts">
+            <div><span>Entry</span><b>${esc(t.Entry || '–')}</b></div><div><span>Stop</span><b>${esc(t.StopLoss || '–')}</b></div>
+            <div><span>Checklist</span><b>${rules}</b></div><div><span>Felt before</span><b>${esc(t.EmotionBefore || '–')}</b></div>
+          </div>
+          <p class="rv-q">How well did you trade this?<small>Rate your decisions, not the result. The result stays hidden until you pick.</small></p>
+          <div class="rv-grades">${GRADES.map((x, i) => `<button class="rv-grade g-${x.id} ${g === x.id ? 'on' : ''}" data-grade="${x.id}"><kbd>${i + 1}</kbd><b>${x.id} · ${esc(x.label)}</b><small>${esc(x.hint)}</small></button>`).join('')}</div>
+          ${g ? '<button class="link rv-peek" id="rvPeek">Show result</button>' : ''}
+        </section>
+        <section class="rv-face rv-back panel" ${rv.flipped ? '' : 'aria-hidden="true"'}>
+          <div class="rv-result"><p class="big ${cls(p)}">${signed(p)}</p><p class="num">${rTxt(r)}</p>${g ? `<span class="rv-badge g-${g}">You rated it ${g} · ${esc(GRADES.find((x) => x.id === g).label)}</span>` : ''}</div>
+          ${verdict ? `<p class="rv-verdict">${esc(verdict)}</p>` : ''}
+          ${t.Improvement ? `<div><p class="fs-title">What you wrote then</p><div class="note-box">${esc(t.Improvement)}</div></div>` : ''}
+          ${tagged.length ? `<div class="chips">${tagged.map((m) => `<span class="tag mistake">${esc(m)}</span>`).join('')}</div>` : ''}
+          <label class="field"><span>One lesson from this trade (optional)</span><input id="rvLesson" value="${esc(t.Review?.lesson || '')}" placeholder="e.g. Wait for the candle to close before entering" maxlength="140"></label>
+          <div class="rv-actions">
+            <button class="btn btn-ghost" id="rvBack">Change rating</button>
+            <button class="btn btn-ghost" id="rvOpen">Full trade</button>
+            <button class="btn btn-primary" id="rvNext">${rv.idx + 1 < list.length ? 'Next card →' : 'See my week'}</button>
+          </div>
+        </section>
+      </div>
+    </div>
+    <p class="help rv-keys desktop-only">Keys: 1–4 to rate · Enter for next · ← → to move</p>`;
+  wireNav();
+
+  if (t.hasImage || t.ChartImage) {
+    (t.ChartImage ? Promise.resolve(t.ChartImage) : store.getImage(String(t.id))).then((src) => {
+      const box = $('#rvImg', v); if (!box) return;
+      box.innerHTML = src ? `<img src="${esc(src)}" alt="Chart for this trade">` : '<span class="muted">No chart screenshot</span>';
+    }).catch(() => {});
+  }
+  const saveReview = async (patch) => {
+    const { ChartImage, ...rest } = t;
+    const upd = { ...rest, id: String(t.id), updatedAt: Date.now(), Review: { ...(t.Review || {}), ...patch, at: Date.now() } };
+    if (ChartImage) upd.hasImage = true;
+    state.trades = state.trades.map((x) => (x === t ? upd : x));
+    try { await Promise.race([store.saveTrade(upd), new Promise((res) => setTimeout(res, 2500))]); } catch (e) { toast('Couldn’t save: ' + e.message); }
+  };
+  const grade = async (id) => { await saveReview({ grade: id }); rv.flipped = true; renderReview(v); };
+  const next = async () => {
+    const lesson = $('#rvLesson', v)?.value.trim() || '';
+    if (lesson !== (t.Review?.lesson || '')) await saveReview({ lesson });
+    rv.flipped = false;
+    if (rv.idx + 1 < list.length) rv.idx++; else { rv.summary = true; rv.cards = false; }
+    renderReview(v); window.scrollTo(0, 0);
+  };
+  $$('[data-grade]', v).forEach((b) => b.addEventListener('click', () => grade(b.dataset.grade)));
+  $('#rvPeek', v)?.addEventListener('click', () => { rv.flipped = true; renderReview(v); });
+  $('#rvBack', v).addEventListener('click', () => { rv.flipped = false; renderReview(v); });
+  $('#rvOpen', v).addEventListener('click', () => openDetail(t.id));
+  $('#rvNext', v).addEventListener('click', next);
+  $('#rvLesson', v).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); next(); } });
+  rv.keys = (e) => {
+    if (state.view !== 'review' || e.target.closest('input, textarea, select') || !$('#sheet').hidden) return;
+    if (!rv.flipped && /^[1-4]$/.test(e.key)) grade(GRADES[Number(e.key) - 1].id);
+    else if (rv.flipped && e.key === 'Enter') next();
+    else if (e.key === 'ArrowRight' && rv.idx + 1 < list.length) { rv.idx++; rv.flipped = false; renderReview(v); }
+    else if (e.key === 'ArrowLeft' && rv.idx > 0) { rv.idx--; rv.flipped = false; renderReview(v); }
+  };
+}
+document.addEventListener('keydown', (e) => rv.keys?.(e));
+
+function renderReviewSummary(v, nav, list, w) {
+  const s = weekSummary(list);
+  const left = list.length - s.rated;
+  const max = Math.max(1, ...GRADES.map((g) => s.by[g.id].n));
+  v.innerHTML = `${nav}
+    <section class="panel coach-hero">
+      <div>
+        <h2>${s.rated ? (s.score >= 80 ? 'Disciplined week.' : s.score >= 60 ? 'Decent week, with room to tighten up.' : 'Rough week for discipline.') : 'Nothing rated yet'}</h2>
+        <p>${s.rated} of ${list.length} trades rated${left ? `, ${left} left` : ''}. This week made <b class="${cls(s.total)}">${signed(s.total)}</b>.${s.by.C.n + s.by.D.n ? ` Only your A and B trades: <b class="${cls(s.goodOnly)}">${signed(s.goodOnly)}</b>.` : ''}</p>
+      </div>
+      ${s.rated ? `<div class="score"><div class="score-ring" style="--v:${s.score};--ring:${s.score >= 80 ? 'var(--profit)' : s.score >= 60 ? 'var(--warn)' : 'var(--loss)'}"><b>${s.score}</b></div><span>Execution score</span></div>` : ''}
+    </section>
+    <div class="row-even">
+      <section class="panel">
+        <div class="panel-head"><h2>Your grades</h2></div>
+        <div class="rv-bars">${GRADES.map((g) => `<div class="rv-bar"><span class="rv-badge g-${g.id}">${g.id}</span><div class="rv-track"><i class="g-${g.id}" style="width:${(s.by[g.id].n / max) * 100}%"></i></div><span class="muted">${s.by[g.id].n}</span><b class="num ${cls(s.by[g.id].pnl)}">${s.by[g.id].n ? signed(s.by[g.id].pnl) : '–'}</b></div>`).join('')}</div>
+        <p class="help" style="margin-top:12px">P&amp;L from the trades you gave each grade.</p>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>What to take from it</h2></div>
+        <ul class="rv-points">
+          ${s.lucky.length ? `<li><b>${s.lucky.length} lucky win${s.lucky.length === 1 ? '' : 's'}.</b> You rated ${s.lucky.length === 1 ? 'it' : 'them'} C or D, but ${s.lucky.length === 1 ? 'it' : 'they'} still made money. Don't let these convince you the rules don't matter.</li>` : ''}
+          ${s.goodLosses.length ? `<li><b>${s.goodLosses.length} good loss${s.goodLosses.length === 1 ? '' : 'es'}.</b> Textbook trades that lost. That's the cost of trading, not a mistake.</li>` : ''}
+          ${s.by.D.n ? `<li><b>Skip the D trades.</b> They cost you ${signed(s.by.D.pnl)} this week.</li>` : ''}
+          ${s.by.A.n && s.by.A.pnl > 0 ? `<li><b>Your A trades made ${signed(s.by.A.pnl)}.</b> More of those, fewer of everything else.</li>` : ''}
+          ${!s.lucky.length && !s.goodLosses.length && !s.by.D.n && !(s.by.A.n && s.by.A.pnl > 0) ? '<li>Rate a few more trades and patterns will show up here.</li>' : ''}
+        </ul>
+      </section>
+    </div>
+    ${s.lessons.length ? `<section class="panel"><div class="panel-head"><h2>Your lessons this week</h2></div><ul class="rv-lessons">${s.lessons.map((x) => `<li><span class="rv-badge g-${gradeOf(x.t)}">${gradeOf(x.t)}</span>${esc(x.lesson)} <span class="muted">· ${esc(x.t.Instrument || '')} ${esc(fmtDate(x.t.Date))}</span></li>`).join('')}</ul>
+      <button class="btn btn-ghost" id="rvCopyLessons" style="margin-top:12px">Copy lessons</button></section>` : ''}
+    <div class="rv-actions" style="justify-content:center">
+      ${left ? '<button class="btn btn-primary" id="rvContinue">Rate the rest</button>' : ''}
+      <button class="btn btn-ghost" id="rvAgain">Go through the cards again</button>
+    </div>`;
+  $('#rvContinue', v)?.addEventListener('click', () => { rv.summary = false; rv.cards = false; rv.flipped = false; renderReview(v); });
+  $('#rvAgain', v).addEventListener('click', () => { rv.summary = false; rv.cards = true; rv.idx = 0; rv.flipped = false; renderReview(v); });
+  $('#rvCopyLessons', v)?.addEventListener('click', () => copyText(`Weekly review ${weekLabel(w)}\n` + s.lessons.map((x) => `- ${x.lesson}`).join('\n'), 'Lessons copied'));
 }
 
 /* ================= playbook ================= */

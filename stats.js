@@ -328,6 +328,7 @@ export const DIMENSIONS = [
   { id: 'instrument', label: 'Instrument', key: (t) => t.Instrument },
   { id: 'market', label: 'Market', key: (t) => t.Market || null },
   { id: 'style', label: 'Type of trade', key: (t) => t.Style || 'Day trade' },
+  { id: 'review', label: 'Weekly-review rating', key: (t) => ({ A: 'A · Textbook', B: 'B · Good', C: 'C · Sloppy', D: 'D · Shouldn’t have taken it' })[t.Review?.grade] || null },
   { id: 'ordinal', label: 'Trade number of the day', key: (t) => ['1st trade', '2nd trade', '3rd trade or later'][Math.min(t._ordinal, 2)] },
   { id: 'after', label: 'What came before', key: (t) => t._after },
   { id: 'duration', label: 'Time in trade', key: durationBucket },
