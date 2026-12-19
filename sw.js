@@ -1,6 +1,6 @@
 // Offline support. App files: network first, so updates show up right away; cache as fallback.
 // Libraries and fonts from CDNs: cache first (they're versioned). Firestore traffic is never touched.
-const VERSION = 'windage-v4.1.0';
+const VERSION = 'windage-v4.1.1';
 const SHELL = [
   './', './index.html', './app.css', './manifest.webmanifest',
   './app.js', './store.js', './stats.js', './coach.js', './demo.js', './importer.js', './sharecard.js', './patterns.js', './billing.js', './stops.js', './mind.js', './growth.js', './review.js', './firebase-config.js',
@@ -22,8 +22,11 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
 
   if (url.origin === location.origin) {
+    // 'no-cache' asks GitHub whether the file changed, so a new upload shows up on the next open
+    // instead of up to 10 minutes later. Page loads ('navigate') can't be re-made, and already revalidate.
+    const fresh = req.mode === 'navigate' ? req : new Request(req, { cache: 'no-cache' });
     e.respondWith(
-      fetch(req).then((res) => {
+      fetch(fresh).then((res) => {
         if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
         return res;
       }).catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match('./index.html')))
