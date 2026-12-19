@@ -703,3 +703,26 @@ label.drop input[type=file] { display: none; }
 .mind-reset { font-size: 14px; }
 .mind-reset ol { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; color: var(--ink-2); }
 .mind-card .btn { justify-self: start; white-space: normal; text-align: left; height: auto; min-height: 40px; padding: 8px 14px; line-height: 1.35; }
+
+/* Giveaway codes, affiliates and owner screen */
+.invite-note { background: var(--accent-soft); color: var(--accent); padding: 10px 12px; border-radius: var(--r-ctl); font-weight: 500; }
+#redeemForm, #refForm { margin-top: 16px; }
+.owner-steps { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 6px; color: var(--ink-2); font-size: 14px; }
+.owner-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: start; }
+.owner-form .btn { grid-column: 1 / -1; justify-self: start; min-width: 180px; }
+.code-group { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 14px; }
+.code-group-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.code-group td:first-child { white-space: nowrap; }
+.code-group code { font-family: var(--font-num, ui-monospace, monospace); font-size: 13px; letter-spacing: 0.02em; }
+.code-actions { text-align: right; white-space: nowrap; }
+.code-actions .link + .link { margin-left: 12px; }
+.code-off { opacity: 0.5; }
+.aff-list { display: grid; gap: 12px; margin-top: 18px; }
+.aff-card { border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 14px 16px; display: grid; gap: 12px; }
+.aff-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.aff-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.aff-stats div { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; }
+.aff-stats span { font-size: 12px; color: var(--mute); }
+.aff-stats b { font-size: 18px; }
+.aff-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 560px) { .aff-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

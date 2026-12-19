@@ -1,26 +1,80 @@
 rules_version = '2';
 // Paste this into Firebase console → Firestore Database → Rules, then click Publish.
+// Easiest: open Windage signed in as the owner → Settings → Codes & affiliates → "Copy database rules".
+// That copies this file with your owner ID already filled in below.
 // - Each trader can only read and write their own journal. Nobody can read anyone else's.
 // - Only the journal's own folders (trades, images, prep, legacy) can be written.
 // - A plan's "last checked" time can't be set in the future, which stops faking a paid plan.
+// - Free months from a giveaway code only count if the code was really redeemed, once, just now.
+// - Only the owner can make codes and see affiliate results.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isOwner(uid) {
       return request.auth != null && request.auth.uid == uid;
+    }
+    function isAdmin() {
+      return request.auth != null && request.auth.uid == 'OWNER_UID';
+    }
+    function codePath(code) {
+      return /databases/$(database)/documents/codes/$(code);
     }
     function billingOk() {
       let b = request.resource.data.get('billing', {});
       let t = b.get('lastValidAt', 0);
       return t == null || t <= request.time.toMillis() + 86400000;
     }
+    // A new or changed gift needs a redemption of that code made in this same save.
+    function giftOk(uid) {
+      let g = request.resource.data.get('billing', {}).get('gift', null);
+      let old = resource == null ? null : resource.data.get('billing', {}).get('gift', null);
+      return g == old || g == null || (
+        getAfter(/databases/$(database)/documents/codes/$(g.code)/uses/$(uid)).data.at == request.time &&
+        g.until <= request.time.toMillis() + get(codePath(g.code)).data.months * 2678400000
+      );
+    }
+    // The affiliate a trader came from: set once, only to a real affiliate code.
+    function refOk() {
+      let r = request.resource.data.get('ref', null);
+      let old = resource == null ? null : resource.data.get('ref', null);
+      return r == old || (old == null && get(codePath(r)).data.kind == 'ref');
+    }
 
     match /users/{uid} {
       allow read, delete: if isOwner(uid);
-      allow create, update: if isOwner(uid) && billingOk();
+      allow create, update: if isOwner(uid) && billingOk() && giftOk(uid) && refOk();
 
       match /{folder}/{docId} {
         allow read, write: if isOwner(uid) && folder in ['trades', 'images', 'prep', 'legacy'];
       }
+    }
+
+    // Giveaway codes (free months) and affiliate codes.
+    match /codes/{code} {
+      allow get: if request.auth != null;
+      allow list, create, delete: if isAdmin();
+      // Anyone redeeming a giveaway code may only add 1 to its use count, up to its limit.
+      allow update: if isAdmin() || (
+        request.auth != null && resource.data.kind == 'gift' && resource.data.active == true &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uses']) &&
+        request.resource.data.uses == resource.data.uses + 1 &&
+        request.resource.data.uses <= resource.data.maxUses &&
+        existsAfter(/databases/$(database)/documents/codes/$(code)/uses/$(request.auth.uid))
+      );
+      match /uses/{uid} {
+        allow read: if isOwner(uid) || isAdmin();
+        // One redemption per person, and only together with the use count going up.
+        allow create: if isOwner(uid) && request.resource.data.at == request.time &&
+          get(codePath(code)).data.kind == 'gift' && get(codePath(code)).data.active == true &&
+          getAfter(codePath(code)).data.uses == get(codePath(code)).data.uses + 1;
+      }
+    }
+
+    // Which affiliate brought each trader in. The owner checks every license key with Gumroad,
+    // so a made-up key never counts as a paying referral.
+    match /referrals/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create, update: if isOwner(uid) &&
+        request.resource.data.ref == getAfter(/databases/$(database)/documents/users/$(uid)).data.ref;
     }
 
     // Everything else is closed.

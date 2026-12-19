@@ -3,6 +3,9 @@ import * as S from './stats.js';
 import { buildCoach, weeklyReview, guardrails, money, pct, plain, TAG_ACTIONS } from './coach.js';
 import { repeatMistakes, mistakeSentence, mistakeEcho, recurringPhrases } from './patterns.js';
 import { BILLING, billingStatus, needsRecheck, activateLicense, validateLicense, paymentsReady, emailCode } from './billing.js';
+import { rememberLinks, storeMode, readLocal, dropLocal, cleanCode, randomCode, affiliateNumbers } from './growth.js';
+
+rememberLinks();
 import { FIELDS, parseCsv, guessMapping, rowsToTrades } from './importer.js';
 import { drawShareCard } from './sharecard.js';
 import { stopProfile, stopHint, STOP_RULES } from './stops.js';
@@ -183,6 +186,11 @@ function wireAuth() {
 async function start() {
   setQuote();
   wireAuth();
+  const invite = $('#inviteNote');
+  if (invite && (readLocal('wRedeem') || readLocal('wRef'))) {
+    invite.textContent = readLocal('wRedeem') ? `Your giveaway code ${readLocal('wRedeem')} is saved. Create your account and redeem it on the next screen.` : 'You were invited to Windage. Create your account to start your free month.';
+    invite.hidden = false;
+  }
   // Install button on the sign-in screen (Android/desktop Chrome) or a hint (iPhone Safari).
   const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
   if (!standalone) {
@@ -216,6 +224,7 @@ async function start() {
     applyTheme(state.settings.theme);
     if (store.kind !== 'demo') {
       recheckLicense();
+      applyReferral();
     }
     $('#boot').hidden = true; $('#app').hidden = false;
     $('#demoBanner').hidden = store.kind !== 'demo';
@@ -255,7 +264,7 @@ function renderAccountSelect() {
   $('#accountSelect').innerHTML = state.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === state.activeAccountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
 }
 
-const VIEWS = { dashboard: 'Dashboard', trades: 'Trades', coach: 'Coach', mind: 'Psychology clinic', playbook: 'Playbook', prep: 'Daily journal', accounts: 'Accounts', settings: 'Settings' };
+const VIEWS = { dashboard: 'Dashboard', trades: 'Trades', coach: 'Coach', mind: 'Psychology clinic', playbook: 'Playbook', prep: 'Daily journal', accounts: 'Accounts', settings: 'Settings', owner: 'Codes & affiliates' };
 
 function route() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
@@ -282,7 +291,7 @@ function render() {
   const v = $('#view');
   paintPlanChip();
   if (locked() && state.view !== 'settings') { renderPaywall(v); return; }
-  ({ dashboard: renderDashboard, trades: renderTrades, coach: renderCoach, mind: renderMind, playbook: renderPlaybook, prep: renderPrep, accounts: renderAccounts, settings: renderSettings })[state.view](v);
+  ({ owner: renderOwner, dashboard: renderDashboard, trades: renderTrades, coach: renderCoach, mind: renderMind, playbook: renderPlaybook, prep: renderPrep, accounts: renderAccounts, settings: renderSettings })[state.view](v);
   if (['coach', 'mind', 'playbook'].includes(state.view) && !locked()) {
     const cur = (x) => (state.view === x ? 'aria-current="page"' : '');
     v.insertAdjacentHTML('afterbegin', `<nav class="subtabs mobile-only" aria-label="Coach sections"><a href="#/coach" ${cur('coach')}>Insights</a><a href="#/mind" ${cur('mind')}>Mindset</a><a href="#/playbook" ${cur('playbook')}>Playbook</a></nav>`);
@@ -1232,15 +1241,16 @@ function plansHtml(starting = planStatus().state === 'start') {
       <div class="plan-top"><h3>${esc(p.name)}</h3>${p.id === 'twoyear' ? '<span class="tag grade">Best value</span>' : ''}</div>
       <p class="plan-price"><b class="num">${esc(p.price)}</b> <span>${esc(p.per)}</span></p>
       <p class="muted" style="font-size:14px">${esc(p.note)}${starting ? '. First month free.' : ''}</p>
-      ${p.checkout ? `<a class="btn btn-primary btn-block" href="${esc(p.checkout)}" target="_blank" rel="noopener">${starting ? 'Start free month' : `Get ${esc(p.name.toLowerCase())}`}</a>` : `<button class="btn btn-ghost btn-block" disabled>${ready ? 'Not available' : 'Payments open soon'}</button>`}
+      ${storeMode() ? '' : p.checkout ? `<a class="btn btn-primary btn-block" href="${esc(checkoutUrl(p))}" target="_blank" rel="noopener">${starting ? 'Start free month' : `Get ${esc(p.name.toLowerCase())}`}</a>` : `<button class="btn btn-ghost btn-block" disabled>${ready ? 'Not available' : 'Payments open soon'}</button>`}
     </div>`).join('')}</div>
     <ul class="plan-feats">${PRO_FEATURES.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
-    <p class="help plan-legal">Payments are handled by Gumroad, our Merchant of Record. Plans aren't refundable and the monthly plan can be cancelled any time. By buying you agree to the <a href="terms.html" target="_blank" rel="noopener">Terms</a> and <a href="refunds.html" target="_blank" rel="noopener">Refund and Cancellation Policy</a>.</p>
+    ${storeMode() ? '<p class="help plan-legal">Already have a Windage plan? Activate it with your license key below, or redeem a giveaway code.</p>' : `<p class="help plan-legal">Payments are handled by Gumroad, our Merchant of Record. Plans aren't refundable and the monthly plan can be cancelled any time. By buying you agree to the <a href="terms.html" target="_blank" rel="noopener">Terms</a> and <a href="refunds.html" target="_blank" rel="noopener">Refund and Cancellation Policy</a>.</p>`}
     <form class="activate" id="activateForm">
       <label class="field"><span>${starting ? 'Then paste the license key from your Gumroad receipt' : 'Already paid? Paste the license key from your Gumroad receipt'}</span>
         <div class="activate-row"><input name="key" placeholder="e.g. 3F2A-…" autocomplete="off" spellcheck="false"><button class="btn btn-primary" type="submit">Activate</button></div></label>
       <p class="form-error" id="activateErr" role="alert" hidden></p>
-    </form>`;
+    </form>
+    ${redeemHtml()}`;
 }
 
 function wireActivate(root, onDone) {
@@ -1255,6 +1265,7 @@ function wireActivate(root, onDone) {
       const { productId, planId } = await activateLicense(key);
       state.billing = { ...state.billing, licenseKey: key, productId, planId, lastValidAt: Date.now(), revoked: false };
       await saveMeta({ billing: state.billing });
+      if (state.ref) store.saveReferral(state.ref, { licenseKey: key, productId, planId }).catch(() => {});
       toast('Windage Pro is active. Thank you!', 4000);
       onDone();
     } catch (er) {
@@ -1268,10 +1279,11 @@ function openPlans() {
   const p = planStatus();
   const sh = openSheet(`${sheetHead(p.state === 'expired' ? 'Keep using Windage' : 'Windage plans')}
     <div class="sheet-body">
-      <p class="help">${p.state === 'trial' ? 'You’re on the free trial, with everything included.' : p.state === 'start' ? 'Pick a plan and add your card on Gumroad to start your free month. You won’t be charged for 30 days.' : p.state === 'expired' ? 'Your free month is over. Pick a plan to keep logging. Your trades are safe either way.' : 'You already have full access.'}</p>
+      <p class="help">${p.state === 'trial' ? 'You’re on the free trial, with everything included.' : p.state === 'gift' ? 'You have free months from a giveaway code. Pick a plan any time to keep going after they end.' : storeMode() && p.state === 'start' ? 'Activate your plan or redeem a giveaway code to start.' : p.state === 'start' ? 'Pick a plan and add your card on Gumroad to start your free month. You won’t be charged for 30 days.' : p.state === 'expired' ? 'Your free month is over. Pick a plan to keep logging. Your trades are safe either way.' : 'You already have full access.'}</p>
       ${plansHtml()}
     </div>`);
   wireActivate(sh, () => { closeSheet(); render(); });
+  wireRedeem(sh, () => { closeSheet(); render(); });
 }
 
 function renderPaywall(v) {
@@ -1281,13 +1293,220 @@ function renderPaywall(v) {
       <div class="paywall-head">
         <span class="brand-mark"><svg class="mark" aria-hidden="true"><use href="#i-mark"/></svg></span>
         ${planStatus().state === 'start' ? `<h2>Start your free month</h2>
-        <p>Pick a plan and add your card on Gumroad. You get 30 days free with everything included, and you won’t be charged until they’re up. Cancel before then and you pay nothing.</p>` : `<h2>Your free month is over</h2>
+        <p>${storeMode() ? 'Activate your Windage plan with its license key, or redeem a giveaway code.' : 'Pick a plan and add your card on Gumroad. You get 30 days free with everything included, and you won’t be charged until they’re up. Cancel before then and you pay nothing.'}</p>` : `<h2>Your free month is over</h2>
         <p>${n ? `You logged ${n} trade${n === 1 ? '' : 's'} in this account. They’re all saved. ` : ''}Pick a plan to keep using Windage.</p>`}
       </div>
       ${plansHtml()}
       <p class="help" style="text-align:center">Want your data instead? <a href="#/settings">Export or back it up in Settings</a>.</p>
     </section>`;
   wireActivate(v, () => render());
+  wireRedeem(v, () => render());
+}
+
+/* ================= giveaway codes and affiliates ================= */
+const DAY_MS = 86400000;
+const accountAgeDays = () => (state.user?.createdAt ? (Date.now() - state.user.createdAt) / DAY_MS : 999);
+const SITE = 'https://windagejournal.com';
+const copyText = (text, msg = 'Copied') => navigator.clipboard?.writeText(text).then(() => toast(msg), () => toast('Couldn’t copy. Your browser blocked it.'));
+
+// Gumroad checkout link, with the affiliate's discount code applied if they have one.
+function checkoutUrl(p) {
+  const g = state.refCode?.active !== false && state.refCode?.gumroadCode;
+  return g ? `${p.checkout}/${encodeURIComponent(g)}` : p.checkout;
+}
+
+// After loading: credit the affiliate whose link a new trader used.
+async function applyReferral() {
+  if (store.kind === 'demo') return;
+  const pending = readLocal('wRef');
+  if (!state.ref && pending && accountAgeDays() <= 30) {
+    try {
+      const c = await store.getCode(pending);
+      if (c && c.kind === 'ref' && c.active !== false) {
+        await store.setRef(c.id);
+        state.ref = c.id;
+        toast(`Welcome! You joined with ${c.name || c.id}'s link.`, 4000);
+      }
+    } catch (e) { /* retired code or rules not published yet: ignore */ }
+    dropLocal('wRef');
+  }
+  if (state.ref) { try { state.refCode = await store.getCode(state.ref); } catch (e) { state.refCode = null; } }
+}
+
+function redeemHtml() {
+  return `<form class="activate" id="redeemForm">
+      <label class="field"><span>Have a giveaway code?</span>
+        <div class="activate-row"><input name="code" placeholder="WIN-XXXX-XXXX" value="${esc(readLocal('wRedeem'))}" autocomplete="off" spellcheck="false" autocapitalize="characters"><button class="btn btn-ghost" type="submit">Redeem</button></div></label>
+      <p class="form-error" id="redeemErr" role="alert" hidden></p>
+    </form>`;
+}
+
+function wireRedeem(root, onDone) {
+  const f = $('#redeemForm', root); if (!f) return;
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('#redeemErr', root), btn = $('button[type=submit]', f), code = cleanCode(f.elements.code.value);
+    const fail = (m) => { err.textContent = m; err.hidden = false; btn.disabled = false; btn.textContent = 'Redeem'; };
+    err.hidden = true;
+    if (!code) return fail('Type your code first.');
+    btn.disabled = true; btn.textContent = 'Checking…';
+    try {
+      const c = await store.getCode(code);
+      if (!c || c.kind !== 'gift') return fail('That code doesn’t exist. Check the spelling.');
+      if (c.active === false) return fail('That code has been switched off.');
+      if ((c.uses || 0) >= (c.maxUses || 1)) return fail('That code has already been used.');
+      if (await store.usedCode(code)) return fail('You’ve already used this code.');
+      const gift = await store.redeemGift(code, c.months || 1);
+      state.billing = { ...state.billing, gift };
+      dropLocal('wRedeem');
+      toast(`Code redeemed: ${gift.months} free month${gift.months === 1 ? '' : 's'} of Windage Pro!`, 5000);
+      onDone();
+    } catch (er) {
+      fail(er.code === 'permission-denied' ? 'That code can’t be used right now. It may have just run out.' : er.message);
+    }
+  });
+}
+
+function referralBoxHtml() {
+  if (state.ref || store.kind === 'demo' || accountAgeDays() > 30) return '';
+  return `<form class="activate" id="refForm" style="margin-top:16px">
+      <label class="field"><span>Joined because of a creator? Enter their code</span>
+        <div class="activate-row"><input name="code" placeholder="e.g. ALEX" autocomplete="off" spellcheck="false" autocapitalize="characters"><button class="btn btn-ghost" type="submit">Add</button></div></label>
+      <p class="form-error" id="refErr" role="alert" hidden></p>
+    </form>`;
+}
+function wireReferralBox(root) {
+  const f = $('#refForm', root); if (!f) return;
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('#refErr', root), code = cleanCode(f.elements.code.value);
+    err.hidden = true;
+    try {
+      const c = await store.getCode(code);
+      if (!c || c.kind !== 'ref' || c.active === false) { err.textContent = 'We couldn’t find that creator code.'; err.hidden = false; return; }
+      await store.setRef(c.id); state.ref = c.id; state.refCode = c;
+      toast(`Thanks! ${c.name || c.id} gets credit for bringing you in.`, 4000); render();
+    } catch (er) { err.textContent = er.message; err.hidden = false; }
+  });
+}
+
+/* ---- owner screen: Settings → Codes & affiliates ---- */
+const isOwnerAccount = () => planStatus().state === 'owner' || (store?.kind === 'demo' && state.params?.owner === '1');
+let ownerChecked = {};
+
+async function renderOwner(v) {
+  if (!isOwnerAccount()) { v.innerHTML = '<section class="panel empty"><h3>Owner only</h3><p>This page is for the Windage owner.</p></section>'; return; }
+  v.innerHTML = '<section class="panel"><p class="muted">Loading codes…</p></section>';
+  let codes = [], refs = [], blocked = false;
+  try { [codes, refs] = await Promise.all([store.listCodes(), store.listReferrals()]); }
+  catch (e) { blocked = e.code === 'permission-denied'; if (!blocked) { v.innerHTML = `<section class="panel"><p class="form-error">${esc(e.message)}</p></section>`; return; } }
+  if (state.view !== 'owner') return;
+  const gifts = codes.filter((c) => c.kind === 'gift').sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const affs = codes.filter((c) => c.kind === 'ref').sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const groups = {};
+  gifts.forEach((c) => { (groups[c.label || 'Giveaway'] ||= []).push(c); });
+
+  v.innerHTML = `
+    <section class="panel">
+      <div class="panel-head"><h2>One-time setup</h2>${blocked ? '<span class="tag mistake">Needed</span>' : '<span class="tag long">Done</span>'}</div>
+      ${blocked ? '<p class="alert" style="margin-bottom:12px">Your database rules don’t know you’re the owner yet, so codes can’t be made. Do these 3 steps once.</p>' : '<p class="help" style="margin-bottom:12px">Your database rules are set up. Do this again only if Claude sends you new rules.</p>'}
+      <ol class="owner-steps">
+        <li>Click <b>Copy database rules</b>. Your owner ID is already filled in.</li>
+        <li>Open the <a href="https://console.firebase.google.com/" target="_blank" rel="noopener">Firebase console</a> → your project → Firestore Database → <b>Rules</b>. Select everything there, paste, and click <b>Publish</b>.</li>
+        <li>Come back here and reload.</li>
+      </ol>
+      <button class="btn btn-ghost" id="copyRules">Copy database rules</button>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Giveaway codes</h2><span class="sub">Free months of Windage Pro, no card needed</span></div>
+      <form class="owner-form" id="giftForm">
+        <label class="field"><span>Name this batch</span><input name="label" placeholder="e.g. Discord giveaway December" required></label>
+        <label class="field"><span>Free months</span><select name="months">${[1, 2, 3, 6, 12].map((m) => `<option value="${m}">${m} month${m === 1 ? '' : 's'}</option>`).join('')}</select></label>
+        <label class="field"><span>How many codes</span><input name="count" type="number" min="1" max="100" value="5"></label>
+        <label class="field"><span>Uses per code</span><input name="maxUses" type="number" min="1" max="1000" value="1"><small>1 = one winner per code. More = one code many people can use.</small></label>
+        <button class="btn btn-primary" type="submit" ${blocked ? 'disabled' : ''}>Make codes</button>
+      </form>
+      ${Object.entries(groups).map(([label, list]) => `<div class="code-group">
+        <div class="code-group-head"><div><b>${esc(label)}</b> <span class="muted">${list.reduce((s, c) => s + (c.uses || 0), 0)} of ${list.reduce((s, c) => s + (c.maxUses || 1), 0)} used</span></div>
+          <button class="btn btn-ghost btn-sm" data-copy-group="${esc(label)}">Copy unused codes</button></div>
+        <div class="table-scroll"><table class="bucket-table"><thead><tr><th>Code</th><th>Gives</th><th>Used</th><th></th></tr></thead><tbody>
+        ${list.map((c) => `<tr class="${c.active === false ? 'code-off' : ''}"><td><code>${esc(c.id)}</code></td><td>${c.months} mo</td><td>${c.uses || 0}/${c.maxUses || 1}</td>
+          <td class="code-actions"><button class="link" data-copy="${esc(`${SITE}/?redeem=${c.id}`)}">Copy link</button>
+          <button class="link" data-toggle="${esc(c.id)}" data-on="${c.active === false ? '1' : '0'}">${c.active === false ? 'Turn on' : 'Turn off'}</button></td></tr>`).join('')}
+        </tbody></table></div></div>`).join('') || '<p class="muted" style="margin-top:12px">No giveaway codes yet.</p>'}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Affiliates</h2><span class="sub">Their link credits every trader they bring in</span></div>
+      <form class="owner-form" id="affForm">
+        <label class="field"><span>Affiliate's name</span><input name="name" placeholder="e.g. Alex Trades" required></label>
+        <label class="field"><span>Their code</span><input name="code" placeholder="e.g. ALEX" required autocapitalize="characters"><small>Their link becomes windagejournal.com/?ref=ALEX</small></label>
+        <label class="field"><span>Commission</span><select name="pct">${[10, 15, 20, 25, 30].map((p) => `<option value="${p}">${p}%</option>`).join('')}</select></label>
+        <label class="field"><span>Gumroad discount code (optional)</span><input name="gumroadCode" placeholder="e.g. ALEX" autocapitalize="characters"><small>Make a Gumroad discount with this exact name and their followers get it automatically at checkout.</small></label>
+        <button class="btn btn-primary" type="submit" ${blocked ? 'disabled' : ''}>Add affiliate</button>
+      </form>
+      ${affs.length ? `<div class="aff-list">${affs.map((a) => affCardHtml(a, refs.filter((r) => r.ref === a.id))).join('')}</div>
+        <button class="btn btn-ghost" id="checkPays" style="margin-top:14px">Check payments with Gumroad</button>
+        <p class="help" style="margin-top:8px">Checks every referred license key with Gumroad, so only real, active plans count. Commission is worked out from the plan price before Gumroad’s fee. You pay affiliates yourself each month.</p>` : '<p class="muted" style="margin-top:12px">No affiliates yet.</p>'}
+    </section>`;
+
+  $('#copyRules', v).addEventListener('click', async () => {
+    try {
+      const text = await fetch('firestore.rules', { cache: 'no-store' }).then((r) => r.text());
+      copyText(text.replace("'OWNER_UID'", `'${state.user.uid}'`), 'Rules copied. Paste them in Firebase.');
+    } catch (e) { toast('Couldn’t load the rules file.'); }
+  });
+  $$('[data-copy]', v).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.copy, 'Link copied')));
+  $$('[data-copy-group]', v).forEach((b) => b.addEventListener('click', () => {
+    const list = groups[b.dataset.copyGroup].filter((c) => c.active !== false && (c.uses || 0) < (c.maxUses || 1));
+    copyText(list.map((c) => `${c.id}  ${SITE}/?redeem=${c.id}`).join('\n'), `${list.length} unused code${list.length === 1 ? '' : 's'} copied`);
+  }));
+  $$('[data-toggle]', v).forEach((b) => b.addEventListener('click', async () => {
+    try { await store.updateCode(b.dataset.toggle, { active: b.dataset.on === '1' }); renderOwner(v); } catch (e) { toast(e.message); }
+  }));
+  $$('[data-copy-report]', v).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.copyReport, 'Report copied. Send it to them.')));
+  $('#giftForm', v).addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target, n = Math.min(100, Math.max(1, Number(f.elements.count.value) || 1));
+    const list = Array.from({ length: n }, () => ({ id: randomCode(), kind: 'gift', months: Number(f.elements.months.value), maxUses: Math.max(1, Number(f.elements.maxUses.value) || 1), label: f.elements.label.value.trim() || 'Giveaway' }));
+    try { await store.createCodes(list); toast(`${n} code${n === 1 ? '' : 's'} made`); renderOwner(v); } catch (er) { toast(er.message, 4000); }
+  });
+  $('#affForm', v).addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target, code = cleanCode(f.elements.code.value);
+    if (code.length < 3) { toast('Use at least 3 letters or numbers for the code.'); return; }
+    try {
+      if (await store.getCode(code)) { toast('That code is already taken.'); return; }
+      await store.createCodes([{ id: code, kind: 'ref', name: f.elements.name.value.trim(), pct: Number(f.elements.pct.value), gumroadCode: cleanCode(f.elements.gumroadCode.value) }]);
+      toast('Affiliate added. Copy their link below.'); renderOwner(v);
+    } catch (er) { toast(er.message, 4000); }
+  });
+  $('#checkPays', v)?.addEventListener('click', async (e) => {
+    const b = e.target; b.disabled = true; b.textContent = 'Checking…';
+    for (const r of refs.filter((x) => x.licenseKey)) {
+      ownerChecked[r.uid] = store.kind === 'demo' ? true : await validateLicense(r.licenseKey, r.productId);
+    }
+    renderOwner(v);
+  });
+}
+
+function affCardHtml(a, refs) {
+  const n = affiliateNumbers(a, refs, ownerChecked, BILLING.plans);
+  const link = `${SITE}/?ref=${a.id}`;
+  const money = (x) => '$' + x.toFixed(2);
+  const report = `Windage affiliate report for ${a.name}\nYour link: ${link}\nSign-ups: ${n.signups}\nPaying now: ${n.paying} (${n.monthly} monthly, ${n.twoYear} two-year)\nYour ${a.pct || 10}%: ${money(n.perMonth)} a month from monthly plans, plus ${money(n.oneOff)} from 2-year plans.`;
+  return `<article class="aff-card ${a.active === false ? 'code-off' : ''}">
+    <div class="aff-top"><div><b>${esc(a.name)}</b> <span class="muted">${esc(a.id)} · ${a.pct || 10}%${a.gumroadCode ? ` · discount ${esc(a.gumroadCode)}` : ''}</span></div>
+      <button class="link" data-toggle="${esc(a.id)}" data-on="${a.active === false ? '1' : '0'}">${a.active === false ? 'Turn on' : 'Turn off'}</button></div>
+    <div class="aff-stats">
+      <div><span>Sign-ups</span><b class="num">${n.signups}</b></div>
+      <div><span>Paying</span><b class="num">${n.unchecked ? '–' : n.paying}</b></div>
+      <div><span>Owed each month</span><b class="num">${n.unchecked ? '–' : money(n.perMonth)}</b></div>
+      <div><span>From 2-year plans</span><b class="num">${n.unchecked ? '–' : money(n.oneOff)}</b></div>
+    </div>
+    <div class="aff-actions"><button class="btn btn-ghost btn-sm" data-copy="${esc(link)}">Copy their link</button><button class="btn btn-ghost btn-sm" data-copy-report="${esc(report)}" ${n.unchecked ? 'disabled' : ''}>Copy report</button></div>
+  </article>`;
 }
 
 /* ================= playbook ================= */
@@ -1616,11 +1835,14 @@ function renderSettings(v) {
       <div class="panel-head"><h2>Your plan</h2></div>
       <div class="plan-now">
         <div>
-          <p class="plan-state">${plan.state === 'owner' ? 'Free forever' : plan.state === 'paid' ? 'Windage Pro, active' : plan.state === 'trial' ? 'Free trial' : plan.state === 'start' ? 'Free month not started' : 'Your free trial has ended'}</p>
-          <p class="help">${plan.state === 'paid' ? 'Thanks for supporting Windage. To cancel or change your card, open your Gumroad library (gumroad.com/library) → Manage membership.' : plan.state === 'owner' ? 'This account never sees the paywall.' : 'Everything in Windage is included in the trial. After it ends, pick monthly or 2 years to keep logging.'}</p>
+          <p class="plan-state">${plan.state === 'owner' ? 'Free forever' : plan.state === 'paid' ? 'Windage Pro, active' : plan.state === 'gift' ? 'Windage Pro, free from a code' : plan.state === 'trial' ? 'Free trial' : plan.state === 'start' ? 'Free month not started' : 'Your free trial has ended'}</p>
+          <p class="help">${plan.state === 'gift' ? `Free until ${new Date(plan.endsAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}. Pick a plan before then to keep going.` : plan.state === 'paid' ? 'Thanks for supporting Windage. To cancel or change your card, open your Gumroad library (gumroad.com/library) → Manage membership.' : plan.state === 'owner' ? 'This account never sees the paywall.' : 'Everything in Windage is included in the trial. After it ends, pick monthly or 2 years to keep logging.'}</p>
         </div>
-        ${['trial', 'expired', 'start'].includes(plan.state) ? '<button class="btn btn-primary" data-action="plans">See plans</button>' : ''}
+        ${['trial', 'expired', 'start', 'gift'].includes(plan.state) ? '<button class="btn btn-primary" data-action="plans">See plans</button>' : ''}
+        ${isOwnerAccount() ? '<a class="btn btn-ghost" href="#/owner">Codes &amp; affiliates</a>' : ''}
       </div>
+      ${['owner', 'paid'].includes(plan.state) ? '' : redeemHtml()}
+      ${referralBoxHtml()}
     </section>
     ${locked() && planStatus().state === 'expired' ? '<div class="alert">Your trial has ended. You can still export or back up your journal below.</div>' : ''}
     <section class="panel">
@@ -1686,6 +1908,8 @@ function renderSettings(v) {
 
   const rules = $('#rules');
   rules.addEventListener('click', (e) => { if (e.target.closest('[data-rm]')) e.target.closest('.rule-row').remove(); });
+  wireRedeem(v, () => render());
+  wireReferralBox(v);
   $('#addRule').addEventListener('click', () => { rules.insertAdjacentHTML('beforeend', '<div class="rule-row"><input placeholder="New rule" aria-label="Rule"><button class="icon-btn" data-rm aria-label="Remove rule"><svg><use href="#i-x"/></svg></button></div>'); $('.rule-row:last-child input', rules).focus(); });
   $('#saveRules').addEventListener('click', () => {
     state.settings.checklist = $$('input', rules).map((i) => i.value.trim()).filter(Boolean);

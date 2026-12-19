@@ -45,13 +45,16 @@ export async function emailCode(email) {
 /**
  * Works out where an account stands.
  * billing: { licenseKey, productId, lastValidAt, revoked }   createdAt: when the login was created (ms)
- * Returns { state: 'owner' | 'paid' | 'trial' | 'expired' | 'start', daysLeft, endsAt }
+ * Returns { state: 'owner' | 'paid' | 'gift' | 'trial' | 'expired' | 'start', daysLeft, endsAt }
+ * 'gift' = free months from a giveaway code (billing.gift.until).
  * 'start' = new account that still has to start its free trial on Gumroad (card required).
  */
 export function billingStatus(billing = {}, code = '', now = Date.now(), createdAt = 0) {
   if (code && BILLING.freeForever.includes(code)) return { state: 'owner', daysLeft: Infinity };
   const checked = Number(billing.lastValidAt) || 0;
   if (billing.licenseKey && !billing.revoked && checked <= now + DAY && now - checked < OFFLINE_GRACE) return { state: 'paid', daysLeft: Infinity };
+  const giftUntil = Number(billing.gift?.until) || 0;
+  if (giftUntil > now) return { state: 'gift', daysLeft: Math.ceil((giftUntil - now) / DAY), endsAt: giftUntil };
   if (!(Number(createdAt) > 0) || Number(createdAt) >= CARD_TRIAL_FROM) return { state: 'start', daysLeft: 0 };
   const start = Math.max(Number(createdAt), LAUNCH_AT);
   const endsAt = start + BILLING.trialDays * DAY;

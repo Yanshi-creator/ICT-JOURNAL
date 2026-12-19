@@ -1,20 +1,48 @@
 {
-  "name": "Windage",
+  "id": "/",
+  "name": "Windage: Trading Journal",
   "short_name": "Windage",
-  "description": "Trading journal for ICT and prop-firm futures traders, with playbooks, broker import and a built-in coach.",
+  "description": "Trading journal with a coach that catches your mistakes, fixes your stops and tracks your prop-firm drawdown. Futures, stocks, options, forex and crypto.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#0f1220",
   "theme_color": "#0f1220",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ],
   "shortcuts": [
-    { "name": "Log trade", "url": "./#/dashboard?log=1" },
-    { "name": "Playbook", "url": "./#/playbook" },
-    { "name": "Coach", "url": "./#/coach" }
-  ]
+    {
+      "name": "Log trade",
+      "url": "./#/dashboard?log=1"
+    },
+    {
+      "name": "Playbook",
+      "url": "./#/playbook"
+    },
+    {
+      "name": "Coach",
+      "url": "./#/coach"
+    }
+  ],
+  "categories": [
+    "finance",
+    "productivity"
+  ],
+  "lang": "en"
 }

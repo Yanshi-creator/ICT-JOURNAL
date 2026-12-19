@@ -8,6 +8,9 @@
 //   users/{uid}/images/{id}     chart screenshot for that trade
 //   users/{uid}/prep/{date}     pre-market prep for that day
 //   users/{uid}/legacy/v1       untouched copy of the old single-document journal
+//   codes/{CODE}                giveaway codes (free months) and affiliate codes, made by the owner
+//   codes/{CODE}/uses/{uid}     who redeemed a giveaway code (one per person)
+//   referrals/{uid}             which affiliate brought this trader in, and their plan's license key
 //
 // v1 kept everything in users/{uid}, which Firestore caps at 1 MB. That broke saving
 // after a few dozen screenshots. Old journals are migrated automatically on first load.
@@ -97,6 +100,7 @@ class CloudStore {
       settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
       profile: data.profile || {},
       billing: data.billing || {},
+      ref: data.ref || '',
       trades, prep,
     };
   }
@@ -159,6 +163,43 @@ class CloudStore {
 
   savePrep(date, p) { return this.user().collection('prep').doc(date).set(clean(p)); }
 
+  /* ---- codes, giveaways and affiliates ---- */
+  codeRef(code) { return this.db.collection('codes').doc(code); }
+  async getCode(code) { const d = await this.codeRef(code).get(); return d.exists ? { id: d.id, ...d.data() } : null; }
+  async usedCode(code) { const d = await this.codeRef(code).collection('uses').doc(this.uid).get(); return d.exists; }
+  /** Redeems a giveaway code: one use per person, checked by the database rules. */
+  async redeemGift(code, months) {
+    const fv = firebase.firestore.FieldValue;
+    const gift = { code, months, until: Date.now() + months * 30 * 86400000 };
+    const batch = this.db.batch();
+    batch.set(this.codeRef(code).collection('uses').doc(this.uid), { at: fv.serverTimestamp() });
+    batch.update(this.codeRef(code), { uses: fv.increment(1) });
+    batch.set(this.user(), { billing: { gift } }, { merge: true });
+    await batch.commit();
+    return gift;
+  }
+  /** Links this trader to an affiliate. Can only be set once. */
+  async setRef(code) {
+    const batch = this.db.batch();
+    batch.set(this.user(), { ref: code, refAt: Date.now() }, { merge: true });
+    batch.set(this.db.collection('referrals').doc(this.uid), { ref: code, at: firebase.firestore.FieldValue.serverTimestamp(), licenseKey: '', productId: '', planId: '' }, { merge: true });
+    await batch.commit();
+  }
+  saveReferral(ref, patch) {
+    return this.db.collection('referrals').doc(this.uid).set(clean({ ...patch, ref, updatedAt: Date.now() }), { merge: true });
+  }
+  // Owner only (the database rules refuse everyone else).
+  async listCodes() { const q = await this.db.collection('codes').get(); return q.docs.map((d) => ({ id: d.id, ...d.data() })); }
+  async createCodes(list) {
+    for (let i = 0; i < list.length; i += 400) {
+      const batch = this.db.batch();
+      list.slice(i, i + 400).forEach((c) => batch.set(this.codeRef(c.id), clean({ ...c, id: undefined, uses: 0, active: true, createdAt: Date.now() })));
+      await batch.commit();
+    }
+  }
+  updateCode(code, patch) { return this.codeRef(code).update(clean(patch)); }
+  async listReferrals() { const q = await this.db.collection('referrals').get(); return q.docs.map((d) => ({ uid: d.id, ...d.data() })); }
+
   /** Confirms the password, then deletes every trade, screenshot, plan and the login itself. */
   async deleteAccount(password) {
     const u = this.auth.currentUser;
@@ -193,6 +234,33 @@ class DemoStore {
   async deleteTrades() {}
   async getImage(id) { return this.images[id] || null; }
   async savePrep() {}
+  // Sample codes so the owner screens and redeem box can be tried without an account.
+  get demoCodes() {
+    if (!this._codes) {
+      const now = Date.now();
+      this._codes = {
+        'WIN-DEMO-2026': { kind: 'gift', months: 1, maxUses: 1, uses: 0, active: true, label: 'Discord giveaway', createdAt: now },
+        'WIN-USED-0001': { kind: 'gift', months: 3, maxUses: 1, uses: 1, active: true, label: 'Discord giveaway', createdAt: now },
+        ALEX: { kind: 'ref', name: 'Alex Trades', pct: 10, active: true, gumroadCode: 'ALEX', createdAt: now },
+      };
+    }
+    return this._codes;
+  }
+  async getCode(code) { const c = this.demoCodes[code]; return c ? { id: code, ...c } : null; }
+  async usedCode() { return false; }
+  async redeemGift(code, months) { this.demoCodes[code].uses++; return { code, months, until: Date.now() + months * 30 * 86400000 }; }
+  async setRef() {}
+  async saveReferral() {}
+  async listCodes() { return Object.entries(this.demoCodes).map(([id, c]) => ({ id, ...c })); }
+  async createCodes(list) { list.forEach((c) => { this.demoCodes[c.id] = { ...c, uses: 0, active: true, createdAt: Date.now() }; delete this.demoCodes[c.id].id; }); }
+  async updateCode(code, patch) { Object.assign(this.demoCodes[code], patch); }
+  async listReferrals() {
+    return [
+      { uid: 'a', ref: 'ALEX', licenseKey: 'DEMO-KEY-1', productId: 'Fta2paimxtBjvisEf45bEA==', planId: 'monthly' },
+      { uid: 'b', ref: 'ALEX', licenseKey: 'DEMO-KEY-2', productId: 'cRip8hidygbNeRo8XrtR_g==', planId: 'twoyear' },
+      { uid: 'c', ref: 'ALEX', licenseKey: '' },
+    ];
+  }
   async deleteAccount() { throw new Error('This is the sample journal. Nothing here is saved, so there’s nothing to delete.'); }
 }
 
